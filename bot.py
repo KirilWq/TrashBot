@@ -169,6 +169,19 @@ chat_member_ids = {}
 # Ручний список юзернеймів для кожного чату (можна додавати командами)
 manual_users = {}
 
+# Стандартні юзернейми, які завжди додаються до списку учасників чату
+DEFAULT_USERS = []
+
+# Щоденні квести (ключі збігаються з тими, що оновлюються в коді)
+DAILY_QUESTS = {
+    'feed_3_times': {'name': '🍽️ Годувальник', 'desc': 'Нагодуй хряка 3 рази', 'target': 3, 'reward_coins': 50, 'reward_xp': 20},
+    'win_2_duels': {'name': '⚔️ Дуелянт', 'desc': 'Виграй 2 дуелі', 'target': 2, 'reward_coins': 100, 'reward_xp': 40},
+    'lose_10kg': {'name': '🥗 Схуднення', 'desc': 'Хряк скине 10 кг або більше за одне годування', 'target': 1, 'reward_coins': 50, 'reward_xp': 20},
+    'gain_20kg': {'name': '💪 Набір маси', 'desc': 'Хряк набере 20 кг за одне годування', 'target': 1, 'reward_coins': 75, 'reward_xp': 30},
+    'chat_active': {'name': '💬 Балакун', 'desc': 'Напиши 50 повідомлень у чаті', 'target': 50, 'reward_coins': 75, 'reward_xp': 30},
+    'feed_friends': {'name': '🤝 Дружній', 'desc': 'Нагодуй хряка, коли в чаті 3+ гравців з хряками', 'target': 1, 'reward_coins': 50, 'reward_xp': 20},
+}
+
 # Замучені користувачі (реальний мут): {chat_id: {user_id: expire_time}}
 muted_users = {}
 
@@ -3212,7 +3225,7 @@ def add_user(message):
         bot.reply_to(message, f"✅ {username} додано в список чату!")
         
         # Зб��рігаємо в БД
-        save_manual_users_to_db()
+        save_manual_users_to_db(manual_users)
         
         # Оновлюємо кеш
         if chat_id in chat_members_cache:
@@ -3240,7 +3253,7 @@ def remove_user(message):
         bot.reply_to(message, f"✅ {username} видалено зі списку!")
         
         # Зберігаємо в БД
-        save_manual_users_to_db()
+        save_manual_users_to_db(manual_users)
         
         # Оновлюємо кеш
         if chat_id in chat_members_cache and username in chat_members_cache[chat_id]:
