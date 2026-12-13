@@ -848,6 +848,15 @@ def init_db():
                 FOREIGN KEY (event_id) REFERENCES seasonal_events(id) ON DELETE CASCADE
             )
         ''')
+        # Унікальність (event_id, user_id) потрібна для ON CONFLICT у update_event_progress
+        cursor.execute('''
+            DELETE FROM event_participation a USING event_participation b
+            WHERE a.event_id = b.event_id AND a.user_id = b.user_id AND a.id < b.id
+        ''')
+        cursor.execute('''
+            CREATE UNIQUE INDEX IF NOT EXISTS event_participation_event_user_uniq
+            ON event_participation (event_id, user_id)
+        ''')
         logger.info("✅ Таблиця event_participation створена")
 
         # Таблиця мов користувачів
