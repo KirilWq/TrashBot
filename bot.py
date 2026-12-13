@@ -2941,6 +2941,9 @@ TOP_CATEGORIES = [
 @bot.message_handler(commands=['start'])
 def start(message):
     logger.info(f"📍 /start отримано від {message.from_user.id}")
+    # Перехід з групи за кнопкою Web App: t.me/<бот>?start=webapp
+    if message.chat.type == 'private' and (message.text or '').split()[1:2] == ['webapp']:
+        return webapp_cmd(message)
     text = """🔥 **TRASH BOT** — твій новий улюблений бот для трешу!
 
 Я автоматично бачу всіх учасників чату і можу ображати кожного з них!
@@ -10981,9 +10984,14 @@ def webapp_cmd(message):
     render_url = os.environ.get('RENDER_EXTERNAL_URL', 'https://trashbot-n0nd.onrender.com')
     webapp_url = f"{render_url}/webapp"
     
-    # Створюємо inline кнопку
+    # Створюємо inline кнопку. Кнопки web_app Telegram дозволяє лише в особистому чаті,
+    # тому в групі кнопка веде в особисті повідомлення з ботом, а там відкривається Web App.
     markup = types.InlineKeyboardMarkup()
-    markup.add(types.InlineKeyboardButton("🎮 Відкрити Web App", web_app=types.WebAppInfo(webapp_url)))
+    if message.chat.type == 'private':
+        markup.add(types.InlineKeyboardButton("🎮 Відкрити Web App", web_app=types.WebAppInfo(webapp_url)))
+    else:
+        bot_username = bot.get_me().username
+        markup.add(types.InlineKeyboardButton("🎮 Відкрити Web App", url=f"https://t.me/{bot_username}?start=webapp"))
     
     bot.send_message(chat_id, f"""🎮 **Web App готовий!**
 
