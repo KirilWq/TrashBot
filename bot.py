@@ -156,7 +156,7 @@ bot = telebot.TeleBot(BOT_TOKEN, threaded=True)
 # Дозволити відповідати без повідомлення (уникає помилок 400)
 bot.enable_save_next_step_handlers()
 
-logger.info(f"✅ Бот ініціалізований з токеном: {BOT_TOKEN[:20]}...")
+logger.info("✅ Бот ініціалізований")
 
 
 
@@ -11032,7 +11032,7 @@ try:
         menu_button=types.MenuButtonWebApp(
             type="web_app",
             text="📋 Меню",
-            web_app=types.WebAppInfo(url="https://t.me/trash1161_bot?start=menu")
+            web_app=types.WebAppInfo(url=f"{os.environ.get('RENDER_EXTERNAL_URL', 'https://trashbot-n0nd.onrender.com')}/webapp")
         )
     )
     logger.info("✅ Кнопку меню встановлено")
@@ -11158,10 +11158,12 @@ def validate_telegram_init_data(init_data: str) -> dict | None:
         return None
 
     try:
-        params = {}
-        for part in init_data.split('&'):
-            key, value = part.split('=', 1)
-            params[key] = value
+        from urllib.parse import unquote, parse_qsl
+        # Клієнт шле initData через encodeURIComponent, тому спершу розкодовуємо
+        if '=' not in init_data:
+            init_data = unquote(init_data)
+        # Telegram рахує hash по розкодованих значеннях
+        params = dict(parse_qsl(init_data, keep_blank_values=True))
 
         received_hash = params.get('hash')
         if not received_hash:
@@ -11184,7 +11186,14 @@ def validate_telegram_init_data(init_data: str) -> dict | None:
             hashlib.sha256
         ).hexdigest()
 
-        if computed_hash != received_hash:
+        if not hmac.compare_digest(computed_hash, received_hash):
+            return None
+
+        # Відкидаємо дуже старі initData (старші за добу)
+        try:
+            if time.time() - int(params.get('auth_date', '0')) > 86400:
+                return None
+        except ValueError:
             return None
 
         import json
@@ -11439,12 +11448,10 @@ def api_feed_hryak():
         user_data = validate_telegram_init_data(init_data)
 
         data = request.get_json()
-        if user_data:
-            user_id = user_data.get('id')
-            chat_id = data.get('chat_id', 0)
-        else:
-            user_id = data.get('user_id')
-            chat_id = data.get('chat_id', 0)
+        if not user_data:
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        user_id = user_data.get('id')
+        chat_id = data.get('chat_id', 0)
         
         if not user_id:
             return jsonify({'success': False, 'message': 'User ID required'}), 400
@@ -11482,10 +11489,9 @@ def api_buy_item():
         user_data = validate_telegram_init_data(init_data)
 
         data = request.get_json()
-        if user_data:
-            user_id = user_data.get('id')
-        else:
-            user_id = data.get('user_id')
+        if not user_data:
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        user_id = user_data.get('id')
         item_id = data.get('item_id')
         chat_id = data.get('chat_id')
 
@@ -11534,10 +11540,9 @@ def api_buy_skin():
         user_data = validate_telegram_init_data(init_data)
 
         data = request.get_json()
-        if user_data:
-            user_id = user_data.get('id')
-        else:
-            user_id = data.get('user_id')
+        if not user_data:
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        user_id = user_data.get('id')
         skin_name = data.get('skin_name')
         chat_id = data.get('chat_id')
 
@@ -11598,10 +11603,9 @@ def api_equip_skin():
         user_data = validate_telegram_init_data(init_data)
 
         data = request.get_json()
-        if user_data:
-            user_id = user_data.get('id')
-        else:
-            user_id = data.get('user_id')
+        if not user_data:
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        user_id = user_data.get('id')
         skin_name = data.get('skin_name')
         chat_id = data.get('chat_id')
 
@@ -11677,10 +11681,9 @@ def api_convert():
         user_data = validate_telegram_init_data(init_data)
 
         data = request.get_json()
-        if user_data:
-            user_id = user_data.get('id')
-        else:
-            user_id = data.get('user_id')
+        if not user_data:
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        user_id = user_data.get('id')
         chat_id = data.get('chat_id', 0)
         amount = int(data.get('amount', 0))
         
@@ -11716,10 +11719,9 @@ def api_withdraw():
         user_data = validate_telegram_init_data(init_data)
 
         data = request.get_json()
-        if user_data:
-            user_id = user_data.get('id')
-        else:
-            user_id = data.get('user_id')
+        if not user_data:
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        user_id = user_data.get('id')
         chat_id = data.get('chat_id', 0)
         amount = int(data.get('amount', 0))
         wallet_address = data.get('wallet_address', '')
@@ -11810,10 +11812,9 @@ def api_use_item():
         user_data = validate_telegram_init_data(init_data)
 
         data = request.get_json()
-        if user_data:
-            user_id = user_data.get('id')
-        else:
-            user_id = data.get('user_id')
+        if not user_data:
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        user_id = user_data.get('id')
         item_id = data.get('item_id')
         chat_id = data.get('chat_id')
 
