@@ -3859,7 +3859,7 @@ def use_cmd(message):
             hryak = get_hryak(user_id, chat_id)
             if hryak:
                 hryak['weight'] += item['effect_value']
-                save_hryak_to_db(user_id, chat_id, hryak)
+                save_hryak_to_db(f"{chat_id}_{user_id}", hryak)
                 text = f"🍎 **Вітаміни використано!**\n\nВага збільшена на +{item['effect_value']} кг!"
             else:
                 text = "❌ У тебе немає хряка!"
@@ -7785,7 +7785,8 @@ def use_item_cmd(message):
                 # Знімаємо кулдаун з годування
                 hryak = get_hryak(user_id, chat_id)
                 if hryak:
-                    save_hryak_to_db(user_id, chat_id, {'last_feed': 0})
+                    hryak['last_feed'] = 0
+                    save_hryak_to_db(f"{chat_id}_{user_id}", hryak)
                     text = f"⚡ **{item['name']} використано!**\n\nТепер можна годувати хряка!"
                 else:
                     text = "❌ У тебе немає хряка!"
@@ -7864,7 +7865,8 @@ def use_item_cmd(message):
                 if bonus_type == 'remove_cooldown':
                     hryak = get_hryak(user_id, chat_id)
                     if hryak:
-                        save_hryak_to_db(user_id, chat_id, {'last_feed': 0})
+                        hryak['last_feed'] = 0
+                        save_hryak_to_db(f"{chat_id}_{user_id}", hryak)
                         text = f"⚡ **{item_name} використано!**\n\nТепер можна годувати хряка!"
                     else:
                         text = "❌ У тебе немає хряка!"
@@ -11841,7 +11843,8 @@ def api_use_item():
             # Remove feed cooldown
             hryak = get_hryak(user_id, chat_id)
             if hryak:
-                save_hryak_to_db(user_id, chat_id, {'last_feed': 0})
+                hryak['last_feed'] = 0
+                save_hryak_to_db(f"{chat_id}_{user_id}", hryak)
                 logger.info(f"Energy used: removed feed cooldown")
             else:
                 return jsonify({'success': False, 'message': 'No hryak'}), 400
@@ -11895,7 +11898,7 @@ def api_use_item():
             hryak = get_hryak(user_id, chat_id)
             if hryak:
                 hryak['weight'] += item['effect_value']
-                save_hryak_to_db(user_id, chat_id, hryak)
+                save_hryak_to_db(f"{chat_id}_{user_id}", hryak)
             else:
                 return jsonify({'success': False, 'message': 'No hryak'}), 400
 
