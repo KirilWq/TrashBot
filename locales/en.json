@@ -1831,5 +1831,13 @@
 "Ти в провині, тож поки що тільки хрюкання.": "You're being punished, so only oinking for now.",
 "Хрюкни ще раз, і я подумаю.": "Oink once more and I will think about it.",
 "Хрякотонна": "Hog-ton",
-"Чемпіон": "Champion"
+"Чемпіон": "Champion",
+"Варіанти:": "Options:",
+"green — x14 (лише число 0)": "green — x14 (number 0 only)",
+"over / under — x2 (більше чи менше за 7)": "over / under — x2 (above or below 7)",
+"number 0-14 — x14, наприклад /roulette 10 number 7": "number 0-14 — x14, e.g. /roulette 10 number 7",
+"Вкажи число від 0 до 14, наприклад: /roulette 10 number 7": "Pick a number from 0 to 14, e.g.: /roulette 10 number 7",
+"Вибір: red, black, green, even, odd, over, under, number 0-14": "Choice: red, black, green, even, odd, over, under, number 0-14",
+"Випало 7, ставку повернуто": "Rolled 7, bet refunded",
+"Приклад: /roulette 10 red": "Example: /roulette 10 red"
 }

@@ -760,6 +760,20 @@ def feed_hryak(user_id, chat_id):
 # ============================================
 # КАЗИНО - РУЛЕТКА
 # ============================================
+ROULETTE_HELP = """❌ Приклад: /roulette 10 red
+Варіанти:
+• red / black — x2
+• green — x14 (лише число 0)
+• even / odd — x2
+• over / under — x2 (більше чи менше за 7)
+• number 0-14 — x14, наприклад /roulette 10 number 7"""
+
+ROULETTE_ALIASES = {
+    'червоне': 'red', 'червоний': 'red', 'красное': 'red', 'красный': 'red', 'r': 'red',
+    'чорне': 'black', 'чорний': 'black', 'черное': 'black', 'черный': 'black', 'b': 'black',
+    'зелене': 'green', 'зелений': 'green', 'зеленое': 'green', 'зеленый': 'green', 'g': 'green', 'zero': 'green',
+}
+
 ROULETTE_NUMBERS = {
     0: 'green',
     1: 'red', 2: 'black', 3: 'red', 4: 'black', 5: 'red', 6: 'black',
@@ -1567,9 +1581,9 @@ def roulette_cmd(message):
     user_id = message.from_user.id
 
     try:
-        parts = message.text.split(maxsplit=2)
+        parts = message.text.split()
         if len(parts) < 3:
-            bot.reply_to(message, "❌ Приклад: /roulette 10 red\nВаріанти: red/black, even/odd, number, over/under")
+            bot.reply_to(message, ROULETTE_HELP)
             return
 
         try:
@@ -1578,7 +1592,18 @@ def roulette_cmd(message):
             bot.reply_to(message, "❌ Сума має бути числом!")
             return
 
-        choice = parts[2].lower()
+        choice = ROULETTE_ALIASES.get(parts[2].lower(), parts[2].lower())
+        # "/roulette 10 5" це те саме, що "/roulette 10 number 5"
+        if choice.isdigit():
+            parts = parts[:2] + ['number', choice] + parts[3:]
+            choice = 'number'
+        if choice not in ('red', 'black', 'green', 'even', 'odd', 'number', 'over', 'under'):
+            bot.reply_to(message, ROULETTE_HELP)
+            return
+        if choice == 'number':
+            if len(parts) < 4 or not parts[3].isdigit() or not 0 <= int(parts[3]) <= 14:
+                bot.reply_to(message, "❌ Вкажи число від 0 до 14, наприклад: /roulette 10 number 7")
+                return
 
         if amount <= 0:
             bot.reply_to(message, "❌ Сума має бути додатною!")
@@ -1599,6 +1624,7 @@ def roulette_cmd(message):
         result_color = ROULETTE_NUMBERS[result_number]
 
         win = False
+        refund = False
         win_amount = 0
 
         # Перевіряємо виграш ЗАЛЕЖНО ВІД РЕЗУЛЬТАТУ
@@ -1606,6 +1632,11 @@ def roulette_cmd(message):
             if result_color == choice:
                 win = True
                 win_amount = amount * 2
+        elif choice == 'green':
+            # Зелене тільки одне число (0) з 15, тому платить x14
+            if result_color == 'green':
+                win = True
+                win_amount = amount * 14
         elif choice in ['even', 'odd']:
             if result_number == 0:
                 win = False  # 0 програш для парне/непарне
@@ -1628,10 +1659,12 @@ def roulette_cmd(message):
                 win = True
                 win_amount = amount * 2
             elif result_number == 7:
-                win_amount = amount  # Повернення при 7
+                refund = True  # Повернення ставки при 7
 
         # Оновлюємо вагу
-        if win:
+        if refund:
+            result_text = "↩️ Випало 7, ставку повернуто"
+        elif win:
             hryak['weight'] += win_amount - amount  # Додаємо виграш мінус ставка
             result_text = f"✅ ВИГРАШ!"
 
@@ -2432,7 +2465,7 @@ def menu_callback(call):
             text = "💰 **БАЛАНС**\n\n💵 Монети: 0\n⭐ XP: 0/100\n🏆 Рівень: 1"
 
     elif command == 'roulette':
-        text = "🎰 **Рулетка**\n\nНапиши /roulette <сума> <вибір>\nПриклад: /roulette 10 red"
+        text = "🎰 **Рулетка**\n\nНапиши /roulette <сума> <вибір>\nПриклад: /roulette 10 red\nВибір: red, black, green, even, odd, over, under, number 0-14"
 
     elif command == 'lottery':
         text = "🎯 **Лотерея**\n\nНапиши /lottery щоб спробувати удачу за 5 кг!"
