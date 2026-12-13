@@ -168,7 +168,33 @@ logger.info("=" * 50)
 logger.info("🚀 ЗАПУСК БОТА...")
 logger.info("=" * 50)
 
-bot = telebot.TeleBot(BOT_TOKEN, threaded=True)
+class _KeepPollingExceptionHandler(telebot.ExceptionHandler):
+    """Не дає одній помилці в обробнику зупинити весь бот.
+
+    Без цього будь-яка помилка коду (не від Telegram) в будь-якій команді
+    зупиняла polling, а після 5 таких помилок процес завершувався, і бот
+    лежав, поки Render його не перезапустить."""
+
+    _QUIET = (
+        'query is too old',            # натискання кнопок, поки бот перезапускався
+        'message is not modified',
+        'message to edit not found',
+        'bot was blocked by the user',
+    )
+
+    def handle(self, exception):
+        text = str(exception)
+        if any(q in text for q in self._QUIET):
+            logger.warning(f"⚠️ Пропущено: {text[:200]}")
+        elif 'terminated by other getUpdates request' in text:
+            logger.warning("⚠️ Ще працює стара копія бота (під час оновлення), чекаємо, поки вона зупиниться")
+            time.sleep(5)
+        else:
+            logger.error(f"❌ Помилка в обробнику, бот працює далі: {exception}", exc_info=exception)
+        return True
+
+
+bot = telebot.TeleBot(BOT_TOKEN, threaded=True, exception_handler=_KeepPollingExceptionHandler())
 
 # 🌐 Локалізація (uk / en / ru)
 import i18n
@@ -13000,32 +13026,26 @@ def run_bot_with_retry():
     wipe_thread.start()
     logger.info("✅ Запущено фоновий потік перевірки автовайпу (кожну годину)")
     
-    max_retries = 5
-    retry_delay = 5
-
-    for attempt in range(max_retries):
+    attempt = 0
+    while True:
+        attempt += 1
         try:
-            logger.info(f"🤖 Запуск бота (спроба {attempt + 1}/{max_retries})...")
+            logger.info(f"🤖 Запуск бота (спроба {attempt})...")
             # Polling не працює, поки в Telegram висить webhook (помилка 409), тому знімаємо його
             try:
                 bot.remove_webhook()
                 logger.info("✅ Webhook знято, працюємо через polling")
             except Exception as e:
                 logger.warning(f"⚠️ Не вдалося зняти webhook: {e}")
-            bot.polling(none_stop=True, interval=5, timeout=60)
-            break
+            bot.polling(non_stop=True, interval=1, timeout=60, long_polling_timeout=50)
+            logger.warning("⚠️ Polling зупинився, перезапускаємо")
         except Exception as e:
-            error_msg = str(e)
-            if "terminated by other getUpdates request" in error_msg:
-                logger.error("❌ Бот вже запущений в іншому місці! Зупинка...")
-                break
-            logger.error(f"❌ Помилка бота: {e}")
-            if attempt < max_retries - 1:
-                logger.info(f"⏳ Перезапуск через {retry_delay} сек...")
-                time.sleep(retry_delay)
-            else:
-                logger.error("❌ Максимальна кількість спроб вичерпана")
-                raise
+            logger.error(f"❌ Помилка бота: {e}", exc_info=e)
+        # Ніколи не виходимо з процесу: інакше Flask живий, а бот мовчить,
+        # або процес падає і Render перезапускає його кілька хвилин.
+        delay = min(60, 5 * attempt)
+        logger.info(f"⏳ Перезапуск через {delay} сек...")
+        time.sleep(delay)
 
 # run_bot_with_retry() викликається в кінці файлу, щоб усі handler'и встигли зареєструватися
 
