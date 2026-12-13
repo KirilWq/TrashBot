@@ -1621,6 +1621,16 @@ def roulette_cmd(message):
         bot.reply_to(message, f"❌ Помилка: {e}")
 
 
+# Шанси лотереї у відсотках (решта, 0.1%, це джекпот).
+# Квиток 5 кг, середній виграш близько 4.85 кг, тож лотерея трохи забирає вагу, як і має бути.
+LOTTERY_CHANCES = {
+    'nothing': 73.9,  # нічого
+    'refund': 15,     # повернення 5 кг
+    'small': 8,       # +20 кг
+    'medium': 3,      # +50 кг
+}
+
+
 @bot.message_handler(commands=['lottery'])
 def lottery_cmd(message):
     """Лотерея - квиток за 5 кг"""
