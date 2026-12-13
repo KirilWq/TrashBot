@@ -1648,14 +1648,14 @@ def lottery_cmd(message):
             bot.reply_to(message, f"❌ Недостатньо ваги! Потрібно {ticket_cost} кг")
             return
         
+        # Отримуємо лотерею (якщо база недоступна, граємо з джекпотом за замовчуванням)
+        lottery = get_lottery(chat_id) or {'jackpot': 1000, 'last_draw': 0, 'participants': []}
+
         # Знімаємо вагу
         hryak['weight'] -= ticket_cost
         
-        # Отримуємо лотерею
-        lottery = get_lottery(chat_id)
-        
         # Додаємо до джекпоту 10%
-        jackpot_contribution = int(ticket_cost * 0.1)
+        jackpot_contribution = max(1, int(ticket_cost * 0.1))  # хоча б 1 кг, інакше джекпот не росте
         lottery['jackpot'] += jackpot_contribution
         
         # Визначаємо виграш

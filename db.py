@@ -1966,14 +1966,16 @@ def update_lottery(chat_id, jackpot, last_draw, participants):
 
     cursor = conn.cursor()
     try:
+        # У таблиці немає унікального ключа на chat_id, тому ON CONFLICT тут не працює:
+        # оновлюємо останній запис чату, а якщо його ще немає, створюємо.
         cursor.execute('''
-            INSERT INTO lottery (chat_id, jackpot, last_draw, participants_json)
-            VALUES (%s, %s, %s, %s)
-            ON CONFLICT (chat_id) DO UPDATE SET
-                jackpot = EXCLUDED.jackpot,
-                last_draw = EXCLUDED.last_draw,
-                participants_json = EXCLUDED.participants_json
-        ''', (chat_id, jackpot, last_draw, json.dumps(participants)))
+            UPDATE lottery SET jackpot = %s, last_draw = %s, participants_json = %s
+            WHERE id = (SELECT id FROM lottery WHERE chat_id = %s ORDER BY id DESC LIMIT 1)
+        ''', (jackpot, last_draw, json.dumps(participants), chat_id))
+        if cursor.rowcount == 0:
+            cursor.execute(
+                'INSERT INTO lottery (chat_id, jackpot, last_draw, participants_json) VALUES (%s, %s, %s, %s)',
+                (chat_id, jackpot, last_draw, json.dumps(participants)))
         conn.commit()
     except Exception as e:
         logger.error(f"❌ Помилка оновлення лотереї: {e}")
