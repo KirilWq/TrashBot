@@ -11087,7 +11087,12 @@ def health():
 
 @flask_app.route('/health')
 def health_check():
-    """Health check для UptimeRobot"""
+    """Health check для UptimeRobot: 503, якщо база даних недоступна"""
+    from db import get_connection
+    conn = get_connection()
+    if not conn:
+        return {"status": "db_down", "timestamp": time.time()}, 503
+    conn.close()
     return {"status": "ok", "timestamp": time.time()}, 200
 
 @flask_app.route('/api/status')
@@ -12769,6 +12774,12 @@ def run_bot_with_retry():
     for attempt in range(max_retries):
         try:
             logger.info(f"🤖 Запуск бота (спроба {attempt + 1}/{max_retries})...")
+            # Polling не працює, поки в Telegram висить webhook (помилка 409), тому знімаємо його
+            try:
+                bot.remove_webhook()
+                logger.info("✅ Webhook знято, працюємо через polling")
+            except Exception as e:
+                logger.warning(f"⚠️ Не вдалося зняти webhook: {e}")
             bot.polling(none_stop=True, interval=5, timeout=60)
             break
         except Exception as e:
@@ -12784,7 +12795,7 @@ def run_bot_with_retry():
                 logger.error("❌ Максимальна кількість спроб вичерпана")
                 raise
 
-run_bot_with_retry()
+# run_bot_with_retry() викликається в кінці файлу, щоб усі handler'и встигли зареєструватися
 
 
 # ============================================
@@ -13241,3 +13252,9 @@ def query_duel(inline_query):
         )
     ])
 
+
+# ============================================
+# ЗАПУСК (має бути в самому кінці файлу)
+# ============================================
+if __name__ == '__main__':
+    run_bot_with_retry()
