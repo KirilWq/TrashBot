@@ -32,6 +32,7 @@ from db import (
     get_user_currency, update_user_currency, add_coins, add_xp,
     get_daily_quests, update_daily_quest, reset_daily_quests,
     get_lottery, update_lottery,
+    get_connection, donate_coins_to_chest, update_child_genes,
     get_team_duel, create_team_duel, update_team_duel_status,
     get_daily_bonus, update_daily_bonus,
     get_user_stats, update_user_stats, increment_user_stat, update_casino_quest,
@@ -203,6 +204,48 @@ i18n.install(bot)
 
 # Дозволити відповідати без повідомлення (уникає помилок 400)
 bot.enable_save_next_step_handlers()
+
+# ============================================
+# ДОСЯГНЕННЯ
+# ============================================
+def _peak_weight(h):
+    return max(h.get('max_weight') or 0, h.get('weight') or 0)
+
+# condition приймає 1-4 аргументи: хряк, статистика тр*хена, турнірів, гільдії
+ACHIEVEMENTS = {
+    'oy': {'name': 'Ой... 😳', 'desc': 'Вперше схуднути',
+           'condition': lambda h: bool(h.get('has_lost_weight'))},
+    'monster': {'name': 'MONSTER GROW 🦖🌱', 'desc': 'Отримати +20 кг за раз',
+                'condition': lambda h: (h.get('max_gain') or 0) >= 20},
+    'kormilets': {'name': 'Кормилець року 🍽️🏆', 'desc': '5 разів по +20 кг',
+                  'condition': lambda h: (h.get('max_gains_20') or 0) >= 5},
+    'nova_nadiya': {'name': 'Нова надія 🌅', 'desc': 'Погодувати хряка 1-го числа',
+                    'condition': lambda h: bool(h.get('fed_on_1st'))},
+    'kamasutra': {'name': 'Камасутра 🧘‍♂️❤️', 'desc': 'Набрати 69 кг',
+                  'condition': lambda h: _peak_weight(h) >= 69},
+    'sotochka': {'name': 'Соточка 💯', 'desc': 'Набрати 100+ кг',
+                 'condition': lambda h: _peak_weight(h) >= 100},
+    'salo': {'name': '5 метрів сала 🥓📏', 'desc': 'Набрати 500+ кг',
+             'condition': lambda h: _peak_weight(h) >= 500},
+    'jackpot': {'name': 'Джекпот 🎰💎', 'desc': 'Набрати 777 кг',
+                'condition': lambda h: _peak_weight(h) >= 777},
+    'tonna': {'name': 'Хрякотонна 🐷⚖️', 'desc': 'Набрати 1000+ кг',
+              'condition': lambda h: _peak_weight(h) >= 1000},
+    'champion': {'name': 'Чемпіон 🏆', 'desc': 'Виграти турнір',
+                 'condition': lambda h, ts, t: (t.get('tournaments_won') or 0) >= 1},
+    'guild_leader': {'name': 'Лідер гільдії 👑', 'desc': 'Очолити гільдію',
+                     'condition': lambda h, ts, t, g: bool(g.get('is_owner'))},
+}
+
+# Відповіді тим, хто зараз у провині (жартівливі, без справжніх образ)
+PROVIN_INSULTS = [
+    "🐷 Хрюкни ще раз, і я подумаю.",
+    "🙊 Ти в провині, тож поки що тільки хрюкання.",
+    "🥕 Спочатку морквину з'їж, потім пиши.",
+    "🐽 Твій хряк соромиться за тебе.",
+    "⏳ Посидь тихенько, провина ще не минула.",
+    "🧹 Іди прибери в свинарнику, тоді поговоримо.",
+]
 
 logger.info("✅ Бот ініціалізований")
 
@@ -10730,7 +10773,7 @@ def events_cmd(message):
         events = get_all_events()
 
         if not events:
-            bot.reply_to(message, get_text(user_id, 'no_active_events'))
+            bot.reply_to(message, "❌ Зараз немає активних івентів")
             return
 
         now = int(time.time())
