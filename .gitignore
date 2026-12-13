@@ -48,3 +48,6 @@ crypto_disabled.py
 ton_integration.py
 static/webapp/crypto.js
 static/webapp/tonconnect-manifest.json
+
+# Переклади бота (потрібні на сервері)
+!locales/*.json

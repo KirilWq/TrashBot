@@ -9,6 +9,23 @@ from telebot import types
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify
 from quiz_questions import QUIZ_QUESTIONS
+from quiz_questions_en import QUIZ_QUESTIONS_EN
+from quiz_questions_ru import QUIZ_QUESTIONS_RU
+
+# Окремий набір питань для кожної мови; id питання = зсув мови + номер у списку
+QUIZ_SETS = {
+    'uk': (0, QUIZ_QUESTIONS),
+    'en': (100000, QUIZ_QUESTIONS_EN),
+    'ru': (200000, QUIZ_QUESTIONS_RU),
+}
+
+
+def get_quiz_question(question_id):
+    """Повертає питання квізу за його id (з будь-якого мовного набору)"""
+    for offset, questions in QUIZ_SETS.values():
+        if offset <= question_id < offset + len(questions):
+            return questions[question_id - offset]
+    return None
 from db import (
     init_db, load_from_db, save_hryak_to_db, save_stats_record, save_warns_record,
     save_spam_record, save_manual_users_to_db, get_hryak_from_db,
@@ -152,6 +169,11 @@ logger.info("🚀 ЗАПУСК БОТА...")
 logger.info("=" * 50)
 
 bot = telebot.TeleBot(BOT_TOKEN, threaded=True)
+
+# 🌐 Локалізація (uk / en / ru)
+import i18n
+from i18n import no_translate
+i18n.install(bot)
 
 # Дозволити відповідати без повідомлення (уникає помилок 400)
 bot.enable_save_next_step_handlers()
@@ -1670,7 +1692,7 @@ def duelteambattle_cmd(message):
         
         text = f"""⚔️ **КОМАНДНА ДУЕЛЬ**
 
-🐗 {hryak['name']} ({hryak['weight']} кг) створює к����������манду!
+🐗 {hryak['name']} ({hryak['weight']} кг) створює команду!
 
 Щоб приєднатися, натисни кнопку нижче.
 Перший до 3 гравців формує команду 1.
@@ -1714,7 +1736,7 @@ def team1_join_callback(call):
             bot.answer_callback_query(call.id, "❌ Команда 1 повна!", show_alert=True)
             return
         
-        # Додаємо до ко��������анди
+        # Додаємо до команди
         duel['team1'].append({'user_id': user_id, 'hryak': hryak})
         
         text = f"""⚔️ **КОМАНДНА ДУЕЛЬ**
@@ -1749,7 +1771,7 @@ def team2_create_callback(call):
     try:
         hryak = get_hryak(user_id, chat_id)
         if not hryak:
-            bot.answer_callback_query(call.id, "❌ У тебе н������має хряка!", show_alert=True)
+            bot.answer_callback_query(call.id, "❌ У тебе немає хряка!", show_alert=True)
             return
         
         msg_id = call.data.split('_')[-1]
@@ -1954,9 +1976,45 @@ def menu_cmd(message):
         types.InlineKeyboardButton("\U0001f3af Підор", callback_data="menu_pidor"),
         types.InlineKeyboardButton("\U0001f525 Roast", callback_data="menu_roast"),
         types.InlineKeyboardButton("\U0001f52e Fortune", callback_data="menu_fortune"),
-        types.InlineKeyboardButton("\u2b50 Оцінка", callback_data="menu_rate")
+        types.InlineKeyboardButton("\u2b50 Оцінка", callback_data="menu_rate"),
+        types.InlineKeyboardButton(no_translate(i18n.LANG_BUTTON_TEXT), callback_data="langmenu")
     )
     bot.reply_to(message, "\U0001f4cb **МЕНЮ КОМАНД**\n\nОбери категорію:", parse_mode="Markdown", reply_markup=markup)
+
+
+@bot.message_handler(commands=['language', 'lang', 'mova'])
+def language_cmd(message):
+    """Вибір мови бота"""
+    lang = i18n.get_lang(message.from_user.id)
+    bot.reply_to(message, "🌐 **Обери мову бота:**", parse_mode="Markdown",
+                 reply_markup=i18n.language_keyboard(lang))
+
+
+@bot.callback_query_handler(func=lambda call: call.data == 'langmenu')
+def language_menu_callback(call):
+    """Кнопка мови в меню"""
+    lang = i18n.get_lang(call.from_user.id)
+    bot.answer_callback_query(call.id)
+    markup = i18n.language_keyboard(lang)
+    markup.add(types.InlineKeyboardButton("\u25c0\ufe0f Назад", callback_data="submenu_back"))
+    bot.edit_message_text("🌐 **Обери мову бота:**", call.message.chat.id, call.message.message_id,
+                          parse_mode="Markdown", reply_markup=markup)
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('setlang_'))
+def set_language_callback(call):
+    """Збереження обраної мови"""
+    lang = call.data.split('_', 1)[1]
+    if lang not in i18n.LANGS:
+        bot.answer_callback_query(call.id, "❌ Невідома мова")
+        return
+    i18n.set_lang(call.from_user.id, lang, call.from_user.username)
+    bot.answer_callback_query(call.id, "✅ Мову змінено!")
+    markup = i18n.language_keyboard(lang)
+    markup.add(types.InlineKeyboardButton("\U0001f4cb Меню", callback_data="submenu_back"))
+    bot.edit_message_text("✅ **Мову змінено!**\n\nТепер я відповідатиму тобі українською.",
+                          call.message.chat.id, call.message.message_id,
+                          parse_mode="Markdown", reply_markup=markup)
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith('submenu_'))
@@ -2022,7 +2080,8 @@ def submenu_callback(call):
             types.InlineKeyboardButton("\U0001f3af Підор", callback_data="menu_pidor"),
             types.InlineKeyboardButton("\U0001f525 Roast", callback_data="menu_roast"),
             types.InlineKeyboardButton("\U0001f52e Fortune", callback_data="menu_fortune"),
-            types.InlineKeyboardButton("\u2b50 Оцінка", callback_data="menu_rate")
+            types.InlineKeyboardButton("\u2b50 Оцінка", callback_data="menu_rate"),
+            types.InlineKeyboardButton(no_translate(i18n.LANG_BUTTON_TEXT), callback_data="langmenu")
         )
         bot.edit_message_text("\U0001f4cb **МЕНЮ КОМАНД**\n\nОбери категорію:", chat_id, call.message.message_id, parse_mode="Markdown", reply_markup=markup)
 
@@ -2780,9 +2839,9 @@ RATE_COMMENTS = {
     3: "3/10. Ти старався, але не дуже.",
     4: "4/10. Хоча б не одиниця, вже добре.",
     5: "5/10. Золота середина для сірої мишки.",
-    6: "6/10. Нормально, але могл�� б бути гірше.",
+    6: "6/10. Нормально, але могло б бути гірше.",
     7: "7/10. Ого, ти майже людина!",
-    8: "8/10. Ти сьогодні виглядаєш як людина, а не ��к помилка.",
+    8: "8/10. Ти сьогодні виглядаєш як людина, а не як помилка.",
     9: "9/10. Майже ідеал, але до ідеалу ще далеко.",
     10: "10/10. Ти сьогодні виглядаєш краще ніж зазвичай. Не звикай.",
 }
@@ -2809,7 +2868,7 @@ BOMBA_PHRASES = [
     "💥 БАБАХ! 💥 Ти це серйозно запитав?",
     "🧨 БОМБА! 🧨 Я зараз вибухну від сміху!",
     "💣 КАБУМ! 💣 Твоє питання — це просто щось!",
-    "🔥 ВИБУХ! 🔥 Я зараз ��озірвуся від емоцій!",
+    "🔥 ВИБУХ! 🔥 Я зараз розірвуся від емоцій!",
     "💢 ГРИБ! 💢 Це було занадто сильно!",
 ]
 
@@ -2924,6 +2983,7 @@ def start(message):
 /pin — закріпити (адміни)
 /help — всі команди
 /menu — inline меню
+/language — змінити мову
 
 **Як використовувати:**
 - Просто напиши команду в чаті
@@ -2931,7 +2991,9 @@ def start(message):
 - Або згадай когось @username
 
 Додай мене в чат і я автоматично побачу всіх учасників!"""
-    bot.reply_to(message, text, parse_mode="Markdown")
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton(no_translate(i18n.LANG_BUTTON_TEXT), callback_data="langmenu"))
+    bot.reply_to(message, text, parse_mode="Markdown", reply_markup=markup)
 
 
 @bot.message_handler(commands=['help'])
@@ -2955,6 +3017,9 @@ def help_cmd(message):
 
 🎓 Квіз:
 /quiz /quizstats
+
+🌐 Мова:
+/language
 
 👥 Чат:
 /members /userinfo <ID>
@@ -3224,7 +3289,7 @@ def add_user(message):
         manual_users[chat_id].append(username)
         bot.reply_to(message, f"✅ {username} додано в список чату!")
         
-        # Зб��рігаємо в БД
+        # Зберігаємо в БД
         save_manual_users_to_db(manual_users)
         
         # Оновлюємо кеш
@@ -3273,7 +3338,7 @@ def mute_user(message):
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
 
-    # Отримуємо к��ристувача з reply
+    # Отримуємо користувача з reply
     if message.reply_to_message:
         user = message.reply_to_message.from_user
         target_id = user.id
@@ -3365,7 +3430,7 @@ def unmute_user(message):
 
 @bot.message_handler(commands=['provin'])
 def provin_user(message):
-    """Провина - бот ��ідповідає образою на кожне повідомлення (тільки для адмінів)"""
+    """Провина - бот відповідає образою на кожне повідомлення (тільки для адмінів)"""
     chat_id = message.chat.id
     user_id = message.from_user.id
 
@@ -3623,7 +3688,7 @@ def on_chat_member_update(message):
 /activity — активність
 
 👥 **Чат:**
-/members — показати у��асників
+/members — показати учасників
 /adduser — додати юзернейма
 /removeuser — видалити юзернейма
 
@@ -3699,7 +3764,7 @@ def shop_cmd(message):
         bot.reply_to(message, text, parse_mode="Markdown")
     except Exception as e:
         logger.error(f"❌ Помилка /shop: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ П����милка: {e}")
+        bot.reply_to(message, f"❌ Помилка: {e}")
 
 
 @bot.message_handler(commands=['buy'])
@@ -4801,10 +4866,11 @@ def quiz_cmd(message):
         answered_ids = [p['question_id'] for p in progress]
         
         # Фільтруємо питання - беремо тільки ті на які не відповідав
+        quiz_offset, quiz_questions = QUIZ_SETS.get(i18n.current_lang(), QUIZ_SETS['uk'])
         available_questions = []
-        for i, q in enumerate(QUIZ_QUESTIONS):
-            if i not in answered_ids:
-                available_questions.append((i, q))
+        for i, q in enumerate(quiz_questions):
+            if quiz_offset + i not in answered_ids:
+                available_questions.append((quiz_offset + i, q))
         
         if not available_questions:
             bot.reply_to(message, """🎯 **КВІЗ**
@@ -4824,13 +4890,13 @@ def quiz_cmd(message):
         for i, option in enumerate(question['options']):
             # Додаємо user_id до callback_data для перевірки хто відповідає
             markup.add(types.InlineKeyboardButton(
-                f"{i+1}. {option}",
+                f"{i+1}. {no_translate(option)}",
                 callback_data=f"quiz_{user_id}_{question_id}_{i}"
             ))
 
         text = f"""🎯 **КВІЗ - Питання #{today_count + 1}/10**
 
-{question['question']}
+{no_translate(question['question'])}
 
 Обери правильну відповідь:"""
         
@@ -4877,7 +4943,10 @@ def quiz_callback(call):
             bot.answer_callback_query(call.id, "❌ Ти вже відповідав на це питання!", show_alert=True)
             return
 
-        question = QUIZ_QUESTIONS[question_id]
+        question = get_quiz_question(question_id)
+        if question is None:
+            bot.answer_callback_query(call.id, "❌ Помилка формату питання!", show_alert=True)
+            return
         is_correct = (answer_id == question['correct'])
 
         # Записуємо відповідь
@@ -4897,13 +4966,13 @@ def quiz_callback(call):
 +5 монет
 +3 XP
 
-Правильна відповідь: {question['options'][question['correct']]}
+Правильна відповідь: {no_translate(question['options'][question['correct']])}
 
 Натисни /quiz для наступного питання"""
         else:
             text = f"""❌ **НЕПРАВИЛЬНО!**
 
-Правильна відповідь: {question['options'][question['correct']]}
+Правильна відповідь: {no_translate(question['options'][question['correct']])}
 
 Натисни /quiz для наступного питання"""
 
@@ -6874,9 +6943,9 @@ def create_guild_cmd(message):
         guild_name = parts[1]
         description = parts[2] if len(parts) > 2 else ""
         
-        # Перевіряємо довжину на����ви
+        # Перевіряємо довжину назви
         if len(guild_name) < 3 or len(guild_name) > 32:
-            bot.reply_to(message, "❌ Назва ма�� бути від 3 до 32 символів!")
+            bot.reply_to(message, "❌ Назва має бути від 3 до 32 символів!")
             return
         
         # Перевіряємо чи вже в гільдії
@@ -6922,7 +6991,7 @@ def create_guild_cmd(message):
 
 @bot.message_handler(commands=['guild'])
 def guild_cmd(message):
-    """Інфор��ація про гільдію"""
+    """Інформація про гільдію"""
     chat_id = message.chat.id
     user_id = message.from_user.id
     
@@ -6946,7 +7015,7 @@ def guild_cmd(message):
 👑 Власник: ID {guild['owner_user_id']}
 📊 Рівень: {guild['level']}
 ⭐ XP: {guild['xp']}
-💰 Скарбниця: {guild['coins']} м��нет
+💰 Скарбниця: {guild['coins']} монет
 👥 Учасників: {guild['member_count']}
 
 **Топ учасників:**
@@ -6958,7 +7027,7 @@ def guild_cmd(message):
             bot.reply_to(message, text, parse_mode="Markdown")
             return
         
-        # Показуємо гільдію к��ристувача
+        # Показуємо гільдію користувача
         user_guild = get_user_guild(user_id, chat_id)
         
         if not user_guild:
@@ -6996,7 +7065,7 @@ def guild_cmd(message):
 **Учасники:**
 """
         for i, member in enumerate(members, 1):
-            role_emoji = "👑" if member['role'] == 'owner' else "��" if member['role'] == 'officer' else "▫️"
+            role_emoji = "👑" if member['role'] == 'owner' else "⭐" if member['role'] == 'officer' else "▫️"
             text += f"{i}. {role_emoji} ID {member['user_id']} - {member['contribution']} внеску\n"
         
         bot.reply_to(message, text, parse_mode="Markdown")
@@ -7281,11 +7350,11 @@ def delete_guild_cmd(message):
         user_guild = get_user_guild(user_id, chat_id)
         
         if not user_guild:
-            bot.reply_to(message, "❌ ��и не в гільдії!")
+            bot.reply_to(message, "❌ Ви не в гільдії!")
             return
         
         if user_guild['owner_user_id'] != user_id:
-            bot.reply_to(message, "❌ Тільки власник може видалити г������������������льдію!")
+            bot.reply_to(message, "❌ Тільки власник може видалити гільдію!")
             return
         
         # Видаляємо гільдію
@@ -11057,7 +11126,7 @@ except Exception as e:
 # АБО простіший варіант - Commands Menu (вбудоване меню Telegram)
 try:
     # Встановлюємо список команд для BotFather
-    bot.set_my_commands([
+    _base_commands = [
         types.BotCommand("start", "🚀 Запустити бота"),
         types.BotCommand("menu", "📋 Меню команд"),
         types.BotCommand("grow", "🐷 Отримати хряка"),
@@ -11072,9 +11141,17 @@ try:
         types.BotCommand("roast", "🔥 Roast"),
         types.BotCommand("fortune", "🔮 Передбачення"),
         types.BotCommand("rate", "⭐ Оціпка"),
+        types.BotCommand("language", "🌐 Мова / Language / Язык"),
         types.BotCommand("help", "ℹ️ Допомога")
-    ])
+    ]
+    bot.set_my_commands(_base_commands)
     logger.info("✅ Команди встановлено")
+    # Ті самі команди з описами англійською та російською
+    for _code in ('en', 'ru'):
+        _cmds = [types.BotCommand(c.command, i18n.translate(c.description, _code)) for c in _base_commands]
+        bot.set_my_commands(_cmds, language_code=_code)
+    bot.set_my_commands(_base_commands, language_code='uk')
+    logger.info("✅ Команди для en/ru встановлено")
 except Exception as e:
     logger.warning(f"⚠️ Не вдалося встановити команди: {e}")
 
@@ -11218,6 +11295,54 @@ def validate_telegram_init_data(init_data: str) -> dict | None:
     except Exception as e:
         logger.error(f"❌ Помилка валідації initData: {e}")
         return None
+
+
+@flask_app.route('/webapp/i18n.js')
+@flask_app.route('/static/webapp/i18n.js')
+def webapp_i18n_js():
+    """Скрипт локалізації Web App"""
+    return flask_app.send_static_file('webapp/i18n.js'), {'Content-Type': 'application/javascript'}
+
+
+_webapp_i18n_cache = {}
+
+
+def _webapp_i18n_table(lang):
+    """Словник для Web App: тексти сторінки + короткі фрази бота (предмети, скіни, помилки API)."""
+    if lang in _webapp_i18n_cache:
+        return _webapp_i18n_cache[lang]
+    table = {}
+    try:
+        for k, v in (i18n._tables.get(lang) or {}).items():
+            if len(k) <= 80:
+                table[k] = v
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'locales', 'webapp.json')
+        with open(path, encoding='utf-8') as f:
+            table.update(json.load(f).get(lang, {}))
+    except Exception as e:
+        logger.error(f"❌ Не вдалося зібрати словник Web App ({lang}): {e}")
+    _webapp_i18n_cache[lang] = table
+    return table
+
+
+@flask_app.route('/api/webapp/i18n', methods=['GET'])
+def api_webapp_i18n():
+    """Мова користувача і словник для перекладу Web App"""
+    lang = None
+    user = validate_telegram_init_data(request.headers.get('X-Telegram-Init-Data', ''))
+    if user and user.get('id'):
+        try:
+            from db import get_user_language
+            lang = get_user_language(int(user['id']))
+        except Exception as e:
+            logger.warning(f"⚠️ Мова для Web App не отримана: {e}")
+    if not lang:
+        hint = (request.args.get('hint') or '').lower()[:2]
+        lang = {'en': 'en', 'ru': 'ru', 'uk': 'uk'}.get(hint, 'uk')
+    if lang not in i18n.LANGS:
+        lang = 'uk'
+    table = {} if lang == 'uk' else _webapp_i18n_table(lang)
+    return jsonify({'lang': lang, 'table': table})
 
 
 @flask_app.route('/api/webapp/user', methods=['GET'])
@@ -12027,7 +12152,7 @@ def keep_alive():
             time.sleep(120)  # 2 хвилини
             ping_count += 1
             
-            # Пробуємо різні ��ндпоінти
+            # Пробуємо різні ендпоінти
             endpoints = ['/ping', '/health', '/api/status']
             for endpoint in endpoints:
                 try:
@@ -12043,7 +12168,7 @@ def keep_alive():
         except Exception as e:
             logger.error(f"❌ Keep-alive помилка: {e}")
 
-# Запускаємо keep-alive в ок��емому потоці
+# Запускаємо keep-alive в окремому потоці
 keep_alive_thread = Thread(target=keep_alive, daemon=True)
 keep_alive_thread.start()
 
@@ -12840,7 +12965,7 @@ def query_main_menu(inline_query):
 
     # Кнопки дуелей
     btn_duel = types.InlineKeyboardButton("⚔️ Дуель", switch_inline_query="duel")
-    btn_achievements = types.InlineKeyboardButton("🏅 Досяг��ення", switch_inline_query="achievements")
+    btn_achievements = types.InlineKeyboardButton("🏅 Досягнення", switch_inline_query="achievements")
 
     # Кнопки розваг
     btn_pidor = types.InlineKeyboardButton("🎯 Підор", switch_inline_query="pidor")
@@ -12982,7 +13107,7 @@ def query_feed_inline(inline_query):
     bot.answer_inline_query(inline_query.id, [
         types.InlineQueryResultArticle(
             id='1',
-            title='���️ Нагодувати хряка',
+            title='🍽️ Нагодувати хряка',
             description='Годування раз на 12 годин',
             input_message_content=types.InputTextMessageContent(text, parse_mode="Markdown"),
             reply_markup=markup
@@ -13022,7 +13147,7 @@ def query_my_inline(inline_query):
 🍽️ Нагодовано: {hryak['feed_count']} разів
 🕐 Годування: {feed_status}
 
-⚔️ Натисни "Викл��к на дуель" щоб створити виклик!"""
+⚔️ Натисни "Виклик на дуель" щоб створити виклик!"""
     
     bot.answer_inline_query(inline_query.id, [
         types.InlineQueryResultArticle(
@@ -13072,7 +13197,7 @@ def query_top_inline(inline_query):
 
 @bot.inline_handler(lambda query: query.query.lower().strip() == 'globaltop')
 def query_globaltop_inline(inline_query):
-    """Inline ��ля /globaltop"""
+    """Inline для /globaltop"""
     # Отримуємо всіх хряків з БД
     all_hryaky = []
     from db import get_connection
@@ -13144,7 +13269,7 @@ def query_achievements_inline(inline_query):
         types.InlineQueryResultArticle(
             id='1',
             title='🏅 Досягнення',
-            description='Т��ої відкриті досягнення',
+            description='Твої відкриті досягнення',
             input_message_content=types.InputTextMessageContent(text, parse_mode="Markdown")
         )
     ])
