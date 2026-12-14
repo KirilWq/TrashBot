@@ -890,9 +890,9 @@ def init_db():
         now = int(time.time())
         cursor.execute('''
             INSERT INTO seasonal_events (name, event_type, start_date, end_date, is_active, special_reward_coins, special_reward_xp, description)
-            SELECT '🎄 Різдвяний Івент', 'christmas', %s, %s, FALSE, 100, 50, 'Збері 10 сніжинок та отримай нагороду!'
-            WHERE NOT EXISTS (SELECT 1 FROM seasonal_events WHERE name = '🎄 Різдвяний Івент')
-        ''', seasonal_window('christmas', now))  # Різдво: 20 грудня – 7 січня
+            SELECT '🎄 Новорічний Івент', 'christmas', %s, %s, TRUE, 100, 50, 'Збері 10 сніжинок та отримай нагороду!'
+            WHERE NOT EXISTS (SELECT 1 FROM seasonal_events WHERE event_type = 'christmas')
+        ''', seasonal_window('christmas', now))  # Новий рік і Різдво: 1 грудня – 14 січня
         
         cursor.execute('''
             INSERT INTO seasonal_events (name, event_type, start_date, end_date, is_active, special_reward_coins, special_reward_xp, description)
@@ -4834,8 +4834,10 @@ def get_child_power(child_id, chat_id):
 # ============================================
 
 # Дати сезонних івентів рахуються щороку автоматично (час Києва).
-# Великдень — православний (як святкують в Україні), Різдво — 25 грудня.
+# Великдень — православний (як святкують в Україні); новорічний івент іде
+# з 1 грудня по 14 січня (Новий рік, Різдво 25 грудня і старий Новий рік).
 _EVENT_DATES_SYNCED_AT = 0
+NEW_YEAR_EVENT_NAME = '🎄 Новорічний Івент'
 
 
 def _kyiv_ts(year, month, day):
@@ -4868,7 +4870,7 @@ def seasonal_window_for_year(event_type, year):
         start, end = easter - timedelta(days=7), easter + timedelta(days=8)
         return _kyiv_ts(start.year, start.month, start.day), _kyiv_ts(end.year, end.month, end.day)
     if event_type == 'christmas':
-        return _kyiv_ts(year, 12, 20), _kyiv_ts(year + 1, 1, 8)
+        return _kyiv_ts(year, 12, 1), _kyiv_ts(year + 1, 1, 15)
     if event_type == 'halloween':
         return _kyiv_ts(year, 10, 24), _kyiv_ts(year, 11, 2)
     return None
@@ -4899,8 +4901,10 @@ def sync_seasonal_event_dates(force=False):
         return
     cursor = conn.cursor()
     try:
-        cursor.execute('SELECT id, event_type, start_date, end_date, is_active FROM seasonal_events')
-        for event_id, event_type, start_date, end_date, is_active in cursor.fetchall():
+        cursor.execute('SELECT id, event_type, start_date, end_date, is_active, name FROM seasonal_events')
+        for event_id, event_type, start_date, end_date, is_active, name in cursor.fetchall():
+            if event_type == 'christmas' and name != NEW_YEAR_EVENT_NAME:
+                cursor.execute('UPDATE seasonal_events SET name = %s WHERE id = %s', (NEW_YEAR_EVENT_NAME, event_id))
             window = seasonal_window(event_type, now)
             if not window:
                 continue
