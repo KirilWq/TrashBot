@@ -10,10 +10,15 @@
 1. Список гіфок з GIPHY (прямі посилання media.giphy.com). Під час старту
    кожне посилання перевіряється, неробочі викидаються.
 2. Публічні канали Telegram: бот читає їхню веб-версію (t.me/s/...),
-   збирає номери постів з відео/гіфками і копіює пост у чат (copy_message).
-   Пост, який не вдалося скопіювати, більше не пропонується.
+   збирає пости з відео/гіфками. Бот не учасник цих каналів, тож copy_message
+   не працює: сервер сам завантажує відео поста з його публічної сторінки
+   (t.me/канал/номер?embed=1) і надсилає файл. Після першої відправки
+   Telegram дає file_id, і далі пост летить миттєво.
+   Пост без відео або з помилкою більше не пропонується.
 3. Якщо задано GIPHY_API_KEY (безкоштовний ключ GIPHY), ще й пошук на GIPHY.
 """
+import html as _html
+import io
 import logging
 import os
 import random
@@ -305,12 +310,14 @@ def _giphy_api_search(query):
 # ---------------- Канали Telegram ----------------
 
 _POST_RE = re.compile(r'data-post="([A-Za-z0-9_]+)/(\d+)"')
-_MEDIA_MARKERS = ('tgme_widget_message_video_player', 'message_media_not_supported',
-                  'tgme_widget_message_roundvideo', 'tgme_widget_message_video_wrap')
+_VIDEO_RE = re.compile(r'<video[^>]*?\ssrc="([^"]+)"')
+MAX_VIDEO = 19 * 1024 * 1024
+_video_urls = {}      # (channel, id) -> пряме посилання на відео (живе кілька годин)
 
 
 def _parse_channel_page(html, channel):
-    found = set()
+    """Повертає ({id: video_url}, найменший id на сторінці)."""
+    found = {}
     ids = []
     matches = list(_POST_RE.finditer(html))
     for i, m in enumerate(matches):
@@ -320,15 +327,66 @@ def _parse_channel_page(html, channel):
         block = html[m.end():end]
         pid = int(m.group(2))
         ids.append(pid)
-        if any(marker in block for marker in _MEDIA_MARKERS):
-            found.add(pid)
+        v = _VIDEO_RE.search(block)
+        if v:
+            found[pid] = _html.unescape(v.group(1))
     return found, (min(ids) if ids else None)
+
+
+def _post_video_url(s, ch, pid):
+    """Свіже посилання на відео поста з його публічної сторінки."""
+    r = s.get(f'https://t.me/{ch}/{pid}', params={'embed': '1', 'mode': 'tme'}, timeout=20)
+    if r.status_code != 200:
+        return None
+    v = _VIDEO_RE.search(r.text)
+    return _html.unescape(v.group(1)) if v else None
+
+
+def _download(s, url):
+    with s.get(url, timeout=40, stream=True) as r:
+        if r.status_code != 200:
+            return None
+        ctype = r.headers.get('Content-Type', '')
+        if ctype and not (ctype.startswith('video/') or ctype.startswith('image/')
+                          or ctype.startswith('application/octet-stream')):
+            return None
+        buf = io.BytesIO()
+        for chunk in r.iter_content(256 * 1024):
+            buf.write(chunk)
+            if buf.tell() > MAX_VIDEO:
+                return None
+        if buf.tell() < 1000:
+            return None
+        buf.seek(0)
+        buf.name = 'pig.mp4'
+        return buf
+
+
+def _channel_media(ch, pid):
+    """Файл відео поста (BytesIO) або None."""
+    s = _session()
+    url = _video_urls.get((ch, pid))
+    data = None
+    if url:
+        try:
+            data = _download(s, url)
+        except Exception:
+            data = None
+    if data is None:
+        url = _post_video_url(s, ch, pid)
+        if not url:
+            raise ValueError('у пості немає відео')
+        _video_urls[(ch, pid)] = url
+        data = _download(s, url)
+        if data is None:
+            raise ValueError('відео не завантажилось або завелике')
+    return data
 
 
 def refresh_channels():
     s = _session()
     for ch in CHANNELS:
-        posts = set()
+        posts = {}
         before = None
         pages = 0
         try:
@@ -340,7 +398,7 @@ def refresh_channels():
                     break
                 found, oldest = _parse_channel_page(r.text, ch)
                 pages += 1
-                posts |= found
+                posts.update(found)
                 if not oldest or oldest <= 1 or (before and oldest >= before):
                     break
                 before = oldest
@@ -349,9 +407,25 @@ def refresh_channels():
             logger.warning(f"⚠️ Канал {ch}: {type(e).__name__}")
         with _lock:
             if posts:
-                _channel_posts[ch] = (posts | set(CHANNEL_SEED.get(ch, []))) - {p for c, p in _bad_posts if c == ch}
+                for pid, url in posts.items():
+                    _video_urls[(ch, pid)] = url
+                _channel_posts[ch] = (set(posts) | set(CHANNEL_SEED.get(ch, []))) - {p for c, p in _bad_posts if c == ch}
         logger.info(f"🐷 Канал {ch}: {pages} стор., постів з гіфками/відео {len(posts)}, "
                     f"у пулі {len(_channel_posts.get(ch, ()))}")
+
+
+def _self_test_channels():
+    """Пробує завантажити по одному відео з кожного каналу й пише результат у лог."""
+    for ch in CHANNELS:
+        with _lock:
+            posts = sorted(_channel_posts.get(ch, ()), reverse=True)[:5]
+        for pid in posts:
+            try:
+                data = _channel_media(ch, pid)
+                logger.info(f"🐷 Перевірка каналу {ch}: пост {pid} завантажено, {len(data.getvalue()) // 1024} КБ")
+                break
+            except Exception as e:
+                logger.info(f"🐷 Перевірка каналу {ch}: пост {pid} не вийшов ({str(e)[:80]})")
 
 
 def _background_sources():
@@ -364,6 +438,7 @@ def _background_sources():
             refresh_channels()
         except Exception as e:
             logger.error(f"❌ Оновлення каналів свинок: {e}")
+        _self_test_channels()
         time.sleep(CHANNEL_REFRESH)
 
 
@@ -380,6 +455,8 @@ def _candidates(kind):
                 continue
             if kind == 'cute' and tag != 'cute':
                 continue
+            if kind == 'channel':
+                break
             giphy.append(('giphy', f'g:{gid}', gid))
         chan = []
         if kind in ('any', 'channel'):
@@ -391,7 +468,7 @@ def _candidates(kind):
                         chan.append(('chan', f'c:{ch}:{p}', (ch, p)))
     if kind == 'channel':
         return chan
-    if kind == 'cute':
+    if kind in ('cute', 'giphy'):
         return giphy
     # 'any': приблизно навпіл GIPHY і канали
     if chan and giphy:
@@ -422,8 +499,13 @@ def _send_one(bot, chat_id, item, caption=None, reply_to=None):
             _file_ids[key] = anim.file_id
         return msg
     ch, pid = data
-    return bot.copy_message(chat_id, f'@{ch}', pid, reply_to_message_id=reply_to,
-                            allow_sending_without_reply=True)
+    media = _file_ids.get(key) or _channel_media(ch, pid)
+    msg = bot.send_animation(chat_id, media, caption=caption, reply_to_message_id=reply_to,
+                             allow_sending_without_reply=True)
+    anim = getattr(msg, 'animation', None) or getattr(msg, 'video', None) or getattr(msg, 'document', None)
+    if anim is not None:
+        _file_ids[key] = anim.file_id
+    return msg
 
 
 def _mark_bad(item, err):
@@ -435,11 +517,9 @@ def _mark_bad(item, err):
             _bad_giphy.add(data)
         else:
             ch, pid = data
-            if 'chat not found' in text.lower() or 'CHANNEL_PRIVATE' in text:
-                _dead_channels.add(ch)
-                logger.warning(f"⚠️ Бот не може читати канал {ch}: {text[:150]}")
-            else:
-                _bad_posts.add((ch, pid))
+            _file_ids.pop(key, None)
+            _video_urls.pop((ch, pid), None)
+            _bad_posts.add((ch, pid))
     logger.info(f"🐷 Пропускаю {key}: {text[:150]}")
 
 
@@ -451,11 +531,17 @@ def _is_chat_problem(err):
 
 
 def send_random(bot, chat_id, kind='any', caption=None, reply_to=None, tries=6):
-    """Надсилає випадкову свиню. Повертає True, якщо вдалося."""
+    """Надсилає випадкову свиню. Повертає True, якщо вдалося.
+    Якщо канали підвели, бере гіфку з GIPHY, щоб свиня все одно прийшла."""
     last = None
-    for _ in range(tries):
-        item = _pick(chat_id, kind)
+    cur = kind
+    chan_fails = 0
+    for _ in range(tries + 2):
+        item = _pick(chat_id, cur)
         if item is None:
+            if cur in ('any', 'channel'):
+                cur = 'giphy'
+                continue
             break
         try:
             _send_one(bot, chat_id, item, caption=caption, reply_to=reply_to)
@@ -465,6 +551,10 @@ def send_random(bot, chat_id, kind='any', caption=None, reply_to=None, tries=6):
                 raise
             last = e
             _mark_bad(item, e)
+            if item[0] == 'chan':
+                chan_fails += 1
+                if cur == 'any' or chan_fails >= 3:
+                    cur = 'giphy'
     # Запасний варіант: GIPHY API, якщо є ключ
     gid = _giphy_api_search('piglet' if kind == 'cute' else 'pig')
     if gid:
