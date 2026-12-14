@@ -3399,7 +3399,7 @@ def _buy_upgrade(user_id, chat_id, upg_id):
     return code, UPG_RESULT.get(code, UPG_RESULT['error'])
 
 
-@bot.message_handler(commands=['upgrade', 'upgrades', 'prokachka'])
+@bot.message_handler(commands=['upgrade'])
 def upgrade_cmd(message):
     try:
         user_id = message.from_user.id
