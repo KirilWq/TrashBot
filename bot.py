@@ -134,6 +134,9 @@ def admin_only(func):
         return func(message, *args, **kwargs)  # Додав повернення результату
     return wrapper
 
+from html import escape as _html_escape
+
+
 def escape_markdown(text):
     """Екранує спеціальні символи MarkdownV2 в тексті"""
     if not isinstance(text, str):
@@ -207,6 +210,7 @@ import i18n
 import feed_reminders
 import feed_events
 import visuals
+import referrals
 from db import get_weight_history, get_pig_rank
 from i18n import no_translate
 i18n.install(bot)
@@ -773,7 +777,7 @@ def feed_hryak(user_id, chat_id):
         hryaky_data[key] = hryak
 
     save_hryak(hryak)
-
+    referral_reward_after_feed(user_id, chat_id)
 
     result = {
         'old_weight': old_weight,
@@ -829,43 +833,42 @@ TAKNI_ANSWERS = [
 # КОМАНДИ ГРИ "ВИРОСТИ ХРЯКА"
 # ============================================
 
+def grow_reply(user, chat_id):
+    """Текст (HTML) і кнопки для /grow: показати наявного хряка або створити нового."""
+    user_id = user.id
+    username = f"@{user.username}" if user.username else user.first_name
+    hryak = get_hryak(user_id, chat_id)
+    if hryak:
+        text = ("🐷 <b>Твій хряк:</b>\n\n"
+                f"Ім'я: {_html_escape(hryak['name'])}\n"
+                f"Вага: {hryak['weight']} кг\n"
+                f"Максимальна вага: {hryak['max_weight']} кг\n"
+                f"Нагодовано разів: {hryak['feed_count']}\n\n"
+                "Використовуй /feed щоб нагодувати!")
+        return text, None
+    hryak = create_hryak(user_id, chat_id, username)
+    text = ("🎉 <b>Ти отримав хряка!</b>\n\n"
+            f"🐷 {_html_escape(hryak['name'])}\n"
+            f"⚖️ Вага: {hryak['weight']} кг\n\n"
+            "<b>Що далі:</b>\n"
+            "1. Нагодуй його просто зараз: /feed\n"
+            "2. Повертайся через 12 годин, бот може нагадати.\n"
+            "3. Дай хряку ім'я: /name\n"
+            "4. Подивись, хто найважчий у чаті: /hryaketop")
+    return text, None
+
+
 @bot.message_handler(commands=['grow'])
 def grow_hryak(message):
     """Отримати хряка для вирощування"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-    username = f"@{message.from_user.username}" if message.from_user.username else message.from_user.first_name
-    
-    logger.info(f"🐷 /grow: chat_id={chat_id}, user_id={user_id}, username={username}")
-    
+    logger.info(f"🐷 /grow: chat_id={message.chat.id}, user_id={message.from_user.id}")
     try:
-        hryak = get_hryak(user_id, chat_id)
-        
-        if hryak:
-            text = f"""🐷 **Твій хряк:**
-            
-Ім'я: {hryak['name']}
-Вага: {hryak['weight']} кг
-Максимальна вага: {hryak['max_weight']} кг
-Нагодовано разів: {hryak['feed_count']}
-
-Використовуй /feed щоб нагодувати!"""
-        else:
-            # Створюємо нового хряка
-            hryak = create_hryak(user_id, chat_id, username)
-            text = f"""🎉 **Ти отримав хряка!**
-
-🐷 {hryak['name']}
-⚖️ Вага: {hryak['weight']} кг
-
-Тепер ти можеш його годувати раз на 12 годин командою /feed
-Вирости найбільшого хряка в чаті!"""
-        
-        bot.reply_to(message, text, parse_mode="Markdown")
-        logger.info(f"✅ /grow успішно для {user_id}")
+        text, markup = grow_reply(message.from_user, message.chat.id)
+        bot.reply_to(message, text, parse_mode="HTML", reply_markup=markup)
+        logger.info(f"✅ /grow успішно для {message.from_user.id}")
     except Exception as e:
         logger.error(f"❌ Помилка /grow: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
+        bot.reply_to(message, "❌ Не вдалося отримати хряка, спробуй ще раз пізніше.")
 
 
 @bot.message_handler(commands=['feed'])
@@ -3195,65 +3198,166 @@ TOP_CATEGORIES = [
 ]
 
 
+_BOT_USERNAME = None
+
+
+def bot_username():
+    """Ім'я бота без @ (кешується після першого запиту)."""
+    global _BOT_USERNAME
+    if not _BOT_USERNAME:
+        _BOT_USERNAME = bot.get_me().username
+    return _BOT_USERNAME
+
+
+def _webapp_url():
+    render_url = os.environ.get('RENDER_EXTERNAL_URL', 'https://trashbot-n0nd.onrender.com')
+    return f"{render_url}/webapp"
+
+
+def _auto_language(user):
+    """Новому гравцю без обраної мови ставимо мову з Telegram (en/ru), інакше лишаємо українську."""
+    try:
+        code = (user.language_code or '').lower()
+        lang = 'ru' if code.startswith(('ru', 'be', 'kk')) else 'en' if code and not code.startswith('uk') else None
+        if not lang or referrals.get_language_row(user.id) is not None:
+            return
+        if referrals.has_any_pig(user.id) is not False:
+            return  # уже грає (або БД недоступна): мову не чіпаємо
+        i18n.set_lang(user.id, lang, user.username)
+        logger.info(f"🌐 Мова з Telegram для {user.id}: {lang}")
+    except Exception as e:
+        logger.warning(f"⚠️ Не вдалося підібрати мову: {e}")
+
+
+def _start_markup(private):
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    if private:
+        markup.add(types.InlineKeyboardButton("➕ Додати в групу", url=f"https://t.me/{bot_username()}?startgroup=true"))
+        markup.add(types.InlineKeyboardButton("🐷 Отримати хряка", callback_data="startgrow"),
+                   types.InlineKeyboardButton("🎮 Відкрити Web App", web_app=types.WebAppInfo(_webapp_url())))
+        markup.add(types.InlineKeyboardButton("📜 Усі команди", callback_data="helpsec_main"),
+                   types.InlineKeyboardButton("🎁 Запросити друга", callback_data="invitelink"))
+    else:
+        markup.add(types.InlineKeyboardButton("🐷 Отримати хряка", callback_data="startgrow"),
+                   types.InlineKeyboardButton("📜 Усі команди", callback_data="helpsec_main"))
+    markup.add(types.InlineKeyboardButton(no_translate(i18n.LANG_BUTTON_TEXT), callback_data="langmenu"))
+    return markup
+
+
+_REF_REPLIES = {
+    'ok': ("🎁 Тебе запросив друг! Погодуй свого хряка в 3 різні дні, "
+           "і ви обидва отримаєте 🍎 вітаміни ×2, а поки йде новорічний івент, ще й 5 ❄️ сніжинок."),
+    'not_new': "ℹ️ Ти вже граєш, тож бонус за запрошення не нараховується.",
+    'already': "ℹ️ Тебе вже запросили раніше, бонус за запрошення вже чекає на тебе.",
+    'self': "ℹ️ Це твоє власне посилання. Надішли його другові!",
+}
+
+
 @bot.message_handler(commands=['start'])
 def start(message):
     logger.info(f"📍 /start отримано від {message.from_user.id}")
+    private = message.chat.type == 'private'
+    arg = ((message.text or '').split()[1:2] or [''])[0]
     # Перехід з групи за кнопкою Web App: t.me/<бот>?start=webapp
-    if message.chat.type == 'private' and (message.text or '').split()[1:2] == ['webapp']:
+    if private and arg == 'webapp':
         return webapp_cmd(message)
-    text = """🔥 **TRASH BOT** — твій новий улюблений бот для трешу!
 
-Я автоматично бачу всіх учасників чату і можу ображати кожного з них!
+    ref_note = ''
+    if private:
+        _auto_language(message.from_user)
+        if arg.startswith('ref_') and arg[4:].isdigit():
+            code = referrals.register(message.from_user.id, int(arg[4:]))
+            logger.info(f"🎁 Запрошення {arg} для {message.from_user.id}: {code}")
+            if code in _REF_REPLIES:
+                ref_note = "\n\n" + _REF_REPLIES[code]
 
-**Команди:**
-/pidor — хто сьогодні підор
-/roast — жорстке приниження
-/insult — образливе слово
-/hardinsult — дуже жорсткі образи
-/rate — оцінка людини
-/fortune — передбачення
-/whosgay — хто гей сьогодні
-/kickme — хочу вигнати себе
-/slap — дати ляпаса
-/fact — випадковий факт
-/choose — обрати когось
-/такні — питання Так/Ні
+    if private:
+        text = ("🐷 <b>Привіт! Я TrashBot.</b>\n\n"
+                "У кожному чаті кожен вирощує свого хряка: годуй його раз на 12 годин, "
+                "змагайся з друзями в дуелях і в топі, грай у казино, вступай у гільдії.\n\n"
+                "Найцікавіше в групі: додай мене туди й напиши /grow.")
+    else:
+        text = ("🐷 <b>Я TrashBot.</b>\n\n"
+                "Кожен тут може завести свого хряка й годувати його раз на 12 годин. "
+                "Натисни кнопку нижче або напиши /grow.")
+    bot.reply_to(message, text + ref_note, parse_mode="HTML", reply_markup=_start_markup(private))
 
-🐷 **Гра "Вирости Хряка":**
-/grow — отримати хряка
-/feed — нагодувати (раз на 12 год)
-/my — показати хряка
-/name — змінити ім'я
-/hryaketop — топ хряків
-/achievements — досягнення
-/duel — виклик на дуель (inline)
 
-📊 **Статистика:**
-/stats — статистика чату
-/leaderboard — топ за тиждень
-/activity — активність
+@bot.callback_query_handler(func=lambda call: call.data == 'startgrow')
+def start_grow_callback(call):
+    """Кнопка «Отримати хряка» з /start: хряк для того, хто натиснув, у цьому чаті."""
+    try:
+        text, markup = grow_reply(call.from_user, call.message.chat.id)
+        bot.answer_callback_query(call.id)
+        mention = f'<a href="tg://user?id={call.from_user.id}">{_html_escape(call.from_user.first_name or "")}</a>'
+        bot.send_message(call.message.chat.id, f"{mention}\n\n{text}", parse_mode="HTML", reply_markup=markup)
+    except Exception as e:
+        logger.error(f"❌ Кнопка startgrow: {e}", exc_info=True)
+        bot.answer_callback_query(call.id, "❌ Не вдалося, спробуй /grow", show_alert=True)
 
-/members — показати учасників
-/clearcache — очистити кеш
-/mute — замути (адміни)
-/provin — дати провину (адміни)
-/warn — попередження (адміни)
-/ban — забанити (адміни)
-/del — видалити (адміни)
-/pin — закріпити (адміни)
-/help — всі команди
-/menu — inline меню
-/language — змінити мову
 
-**Як використовувати:**
-- Просто напиши команду в чаті
-- Або відповідай на повідомлення командою
-- Або згадай когось @username
+def _invite_text(user_id):
+    link = f"https://t.me/{bot_username()}?start=ref_{user_id}"
+    invited, rewarded = referrals.stats(user_id)
+    return ("🎁 <b>Запроси друга в TrashBot</b>\n\n"
+            "Твоє посилання:\n" + no_translate(link) + "\n\n"
+            "Коли друг уперше відкриє бота за цим посиланням і погодує свого хряка в 3 різні дні, "
+            "ви обидва отримаєте 🍎 вітаміни ×2, а поки йде новорічний івент, ще й 5 ❄️ сніжинок.\n\n"
+            f"👥 Запрошено: {invited}\n"
+            f"✅ З нагородою: {rewarded}")
 
-Додай мене в чат і я автоматично побачу всіх учасників!"""
-    markup = types.InlineKeyboardMarkup()
-    markup.add(types.InlineKeyboardButton(no_translate(i18n.LANG_BUTTON_TEXT), callback_data="langmenu"))
-    bot.reply_to(message, text, parse_mode="Markdown", reply_markup=markup)
+
+@bot.message_handler(commands=['invite'])
+def invite_cmd(message):
+    try:
+        if not referrals.has_any_pig(message.from_user.id):
+            bot.reply_to(message, "🐷 Спершу заведи хряка (/grow), а потім запрошуй друзів.")
+            return
+        bot.reply_to(message, _invite_text(message.from_user.id), parse_mode="HTML",
+                     disable_web_page_preview=True)
+    except Exception as e:
+        logger.error(f"❌ /invite: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося зробити посилання, спробуй пізніше.")
+
+
+@bot.callback_query_handler(func=lambda call: call.data == 'invitelink')
+def invite_callback(call):
+    bot.answer_callback_query(call.id)
+    if not referrals.has_any_pig(call.from_user.id):
+        bot.send_message(call.message.chat.id, "🐷 Спершу заведи хряка (/grow), а потім запрошуй друзів.")
+        return
+    bot.send_message(call.message.chat.id, _invite_text(call.from_user.id), parse_mode="HTML",
+                     disable_web_page_preview=True)
+
+
+def referral_reward_after_feed(user_id, chat_id):
+    """Після годування: якщо новачок погодував у 3-й різний день, нагороджуємо обох."""
+    try:
+        res = referrals.note_feed(user_id)
+        if not res:
+            return
+        inviter_id, inviter_ok = res
+        flakes = 5 if christmas_event() else 0
+        add_to_inventory(user_id, chat_id, 'vitamins', 2)
+        if flakes:
+            add_event_progress(user_id, chat_id, 'christmas', flakes)
+        gift = "🍎 вітаміни ×2 і 5 ❄️ сніжинок" if flakes else "🍎 вітаміни ×2"
+        try:
+            bot.send_message(user_id, f"🎁 Ти погодував хряка 3 різні дні! Бонус за запрошення: {gift}.")
+        except Exception as e:
+            logger.info(f"ℹ️ Новачку {user_id} не надіслано: {e}")
+        if inviter_ok:
+            inv_chat = referrals.best_pig_chat(inviter_id) or inviter_id
+            add_to_inventory(inviter_id, inv_chat, 'vitamins', 2)
+            if flakes:
+                add_event_progress(inviter_id, inv_chat, 'christmas', flakes)
+            try:
+                bot.send_message(inviter_id, f"🎁 Твій друг погодував хряка 3 різні дні! Тобі: {gift}.")
+            except Exception as e:
+                logger.info(f"ℹ️ Запрошувачу {inviter_id} не надіслано: {e}")
+        logger.info(f"🎁 Нагорода за запрошення: новачок {user_id}, запрошувач {inviter_id} ({inviter_ok})")
+    except Exception as e:
+        logger.error(f"❌ Нагорода за запрошення: {e}", exc_info=True)
 
 
 # ============================================
@@ -3334,6 +3438,7 @@ HELP_SECTIONS = [
     ('settings', "⚙️ Налаштування", [
         ('start', "Запустити бота"), ('menu', "Меню команд"),
         ('language', "Змінити мову / Language / Язык"), ('webapp', "Відкрити Web App"),
+        ('invite', "Запросити друга"),
     ]),
 ]
 _HELP_BY_KEY = {key: (title, cmds) for key, title, cmds in HELP_SECTIONS}
@@ -11723,6 +11828,7 @@ logger.info("=" * 50)
 # Ініціалізація бази даних і завантаження даних
 init_db()
 ensure_big_update_tables()
+referrals.init_table()
 load_from_db(hryaky_data, stats_data, warns_data, spam_data, manual_users)
 
 # Встановлюємо кнопку меню для всіх нових чатів
