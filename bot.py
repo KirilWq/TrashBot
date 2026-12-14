@@ -2564,6 +2564,11 @@ def is_chat_admin(chat_id, user_id):
         return False
 
 
+def is_group_admin(chat_id, user_id):
+    """Адмін цього чату або власник бота"""
+    return is_admin(user_id) or is_chat_admin(chat_id, user_id)
+
+
 def get_user_from_text(message):
     """Отримує юзернейм або user_id з тексту або reply"""
     if message.reply_to_message:
@@ -3449,7 +3454,7 @@ def mute_user(message):
     user_id = message.from_user.id
 
     # Перевіряємо чи адмін
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
 
@@ -3505,7 +3510,7 @@ def unmute_user(message):
     user_id = message.from_user.id
 
     # Перевіряємо чи адмін
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
 
@@ -3550,7 +3555,7 @@ def provin_user(message):
     user_id = message.from_user.id
 
     # Перевіряємо чи адмін
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
 
@@ -3600,7 +3605,7 @@ def unprovin_user(message):
     user_id = message.from_user.id
 
     # Перевіряємо чи адмін
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
 
@@ -4431,7 +4436,7 @@ def reset_db_cmd(message):
     user_id = message.from_user.id
 
     # Перевірка чи це адмін чату
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         bot.reply_to(message, "❌ Ця команда тільки для адмінів чату!")
         return
 
@@ -5260,7 +5265,7 @@ def ban_cmd(message):
 
     logger.info(f"🚫 /ban: chat_id={chat_id}, user_id={user_id}")
 
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         logger.warning(f"❌ /ban: користувач {user_id} не адмін")
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
@@ -5297,7 +5302,7 @@ def unban_cmd(message):
     chat_id = message.chat.id
     user_id = message.from_user.id
     
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
     
@@ -5319,7 +5324,7 @@ def warn_cmd(message):
 
     logger.info(f"⚠️ /warn: chat_id={chat_id}, user_id={user_id}")
 
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         logger.warning(f"❌ /warn: користувач {user_id} не адмін")
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
@@ -5389,7 +5394,7 @@ def clearwarns_cmd(message):
     chat_id = message.chat.id
     user_id = message.from_user.id
     
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
     
@@ -5409,7 +5414,7 @@ def del_cmd(message):
     chat_id = message.chat.id
     user_id = message.from_user.id
     
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
     
@@ -5429,7 +5434,7 @@ def pin_cmd(message):
     chat_id = message.chat.id
     user_id = message.from_user.id
     
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
     
@@ -5449,7 +5454,7 @@ def unpin_cmd(message):
     chat_id = message.chat.id
     user_id = message.from_user.id
     
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
     
@@ -5466,7 +5471,7 @@ def spam_cmd(message):
     chat_id = message.chat.id
     user_id = message.from_user.id
 
-    if not is_admin(chat_id, user_id):
+    if not is_group_admin(chat_id, user_id):
         bot.reply_to(message, "❌ Ця команда тільки для адміністраторів!")
         return
 
@@ -6947,7 +6952,7 @@ ID турніру: {tournament_id}
                 return
             
             # Перевіряємо чи адмін
-            if not is_admin(chat_id, user_id):
+            if not is_group_admin(chat_id, user_id):
                 bot.reply_to(message, "❌ Тільки адміни можуть почати турнір!")
                 return
             
