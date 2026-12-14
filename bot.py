@@ -3256,80 +3256,138 @@ def start(message):
     bot.reply_to(message, text, parse_mode="Markdown", reply_markup=markup)
 
 
+# ============================================
+# 📜 /help: розділи кнопками, редагує те саме повідомлення
+# ============================================
+# Описи команд ті самі, що в підказках Telegram, тож переклад en/ru уже є.
+HELP_SECTIONS = [
+    ('pig', "🐷 Хряк", [
+        ('grow', "Отримати хряка"), ('feed', "Нагодувати хряка (раз на 12 год)"),
+        ('my', "Мій хряк"), ('name', "Перейменувати хряка"),
+        ('hryaketop', "Топ хряків чату"), ('globaltop', "Глобальний топ хряків"),
+        ('achievements', "Досягнення"), ('mystats', "Моя статистика"),
+        ('duel', "Дуель хряків"), ('duelteambattle', "Командна дуель"),
+    ]),
+    ('eco', "💰 Економіка", [
+        ('balance', "Баланс монет і XP"), ('daily', "Щоденний бонус"),
+        ('quests', "Щоденні квести"), ('questclaim', "Забрати нагороду за квест"),
+        ('shop', "Магазин"), ('buy', "Купити предмет"),
+        ('inventory', "Інвентар"), ('use', "Використати предмет"),
+        ('skins', "Мої скіни"), ('buyskin', "Купити скін"), ('equipskin', "Одягнути скін"),
+        ('trade', "Обмін монетами"), ('trades', "Активні трейди"),
+        ('item_trade', "Обмін предметами"), ('skintrade', "Обмін скінами"),
+        ('convert', "Обміняти монети на CRYPTO"), ('crypto', "Крипто-баланс"),
+    ]),
+    ('games', "🎰 Казино та ігри", [
+        ('roulette', "Рулетка"), ('lottery', "Лотерея"),
+        ('casino', "Приватне казино"), ('casino_play', "Грати в казино"),
+        ('casino_create', "Створити казино"),
+        ('quiz', "Вікторина"), ('quizstats', "Статистика вікторини"),
+        ('boss', "Бос-дуелі"), ('tournament', "Турніри"),
+    ]),
+    ('events', "🎄 Івенти", [
+        ('events', "Сезонні івенти"), ('eventjoin', "Приєднатися до івенту"),
+        ('eventprogress', "Мій прогрес в івентах"), ('eventsclaim', "Забрати нагороду за івент"),
+    ]),
+    ('family', "💕 Генетика й діти", [
+        ('trachen', "Трахензебітен (спарювання)"), ('pregnancies', "Вагітні хряки"),
+        ('claimchildren', "Забрати дітей після пологів"), ('breed', "Схрестити хряків"),
+        ('genes', "Гени хряка"), ('children', "Мої діти"),
+        ('childinfo', "Інформація про дитину"), ('childtrain', "Тренувати дитину"),
+        ('childduel', "Дуель дитини"), ('childraid', "Відправити дитину в рейд"),
+        ('childclaim', "Нагорода за рейд"), ('childmarry', "Одружити дітей"),
+        ('childbonus', "Бонуси від дітей"), ('childtop', "Топ дітей"),
+        ('renamechild', "Перейменувати дитину"), ('genetics_menu', "Меню генетики"),
+    ]),
+    ('guild', "🏰 Гільдії", [
+        ('guild', "Моя гільдія"), ('guild_menu', "Меню гільдії"),
+        ('createguild', "Створити гільдію"), ('guildjoin', "Вступити в гільдію"),
+        ('guildleave', "Вийти з гільдії"), ('guildtop', "Топ гільдій"),
+        ('contribute', "Внесок у гільдію"),
+    ]),
+    ('war', "⚔️ Війни гільдій", [
+        ('guild_territories', "Карта територій"), ('guild_capture', "Захопити територію"),
+        ('guild_warriors', "Армія гільдії"), ('warriors_menu', "Меню армії"),
+        ('guild_war_declare', "Оголосити війну"), ('guild_war_status', "Стан війни"),
+        ('guild_war_battle', "Бій у війні (раз на добу)"),
+        ('guild_boss_attack', "Атакувати боса гільдії"), ('items_menu', "Меню предметів"),
+    ]),
+    ('pigs', "🐽 Свині", [
+        ('pig', "Випадкова гіфка зі свинею"), ('piglet', "Гіфка з поросятами"),
+        ('svinki', "Відео зі свинячих каналів"), ('pigtime', "Щоденна свиня в обраний час"),
+    ]),
+    ('fun', "😈 Треш", [
+        ('pidor', "Хто сьогодні підор"), ('roast', "Жорстке приниження"),
+        ('insult', "Образливе слово"), ('hardinsult', "Дуже жорсткі образи"),
+        ('slap', "Дати ляпаса"), ('rate', "Оцінка людини"),
+        ('fortune', "Передбачення"), ('whosgay', "Хто гей сьогодні"),
+        ('fact', "Випадковий факт"), ('choose', "Обрати когось"),
+        ('random', "Випадковий учасник"), ('kickme', "Вигнати себе"),
+    ]),
+    ('chat', "📊 Чат і адміни", [
+        ('top', "Рейтинг чату"), ('stats', "Статистика чату"),
+        ('leaderboard', "Топ за тиждень"), ('activity', "Активність чату"),
+        ('members', "Учасники чату"), ('id', "Дізнатися ID"),
+        ('mute', "Замутити (адміни)"), ('ban', "Забанити (адміни)"),
+        ('warn', "Попередження (адміни)"), ('provin', "Дати провину (адміни)"),
+    ]),
+    ('settings', "⚙️ Налаштування", [
+        ('start', "Запустити бота"), ('menu', "Меню команд"),
+        ('language', "Змінити мову / Language / Язык"), ('webapp', "Відкрити Web App"),
+    ]),
+]
+_HELP_BY_KEY = {key: (title, cmds) for key, title, cmds in HELP_SECTIONS}
+
+
+def _help_commands_url():
+    return os.environ.get('COMMANDS_URL', 'https://trashbot-commands.onrender.com')
+
+
+def _help_main():
+    import html as _html
+    text = ("📜 <b>Допомога TrashBot</b>\n\n"
+            "Обери розділ, і я покажу його команди з поясненнями.")
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(*[types.InlineKeyboardButton(title, callback_data=f"helpsec_{key}")
+                 for key, title, _ in HELP_SECTIONS])
+    markup.add(types.InlineKeyboardButton("📋 Відкрити всі команди", url=_help_commands_url()))
+    return text, markup
+
+
+def _help_section(key):
+    import html as _html
+    title, cmds = _HELP_BY_KEY[key]
+    lines = [f"<b>{_html.escape(title)}</b>", ""]
+    for cmd, desc in cmds:
+        lines.append(f"/{cmd} — {_html.escape(desc)}")
+    text = "\n".join(lines)
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(types.InlineKeyboardButton("◀️ Назад", callback_data="helpsec_main"),
+               types.InlineKeyboardButton("📋 Відкрити всі команди", url=_help_commands_url()))
+    return text, markup
+
+
 @bot.message_handler(commands=['help'])
 def help_cmd(message):
-    # Отримуємо URL з змінних середовища
-    commands_url = os.environ.get('COMMANDS_URL', 'https://trashbot-commands.onrender.com')
-    
-    text = f"""📜 **ПОВНИЙ СПИСОК КОМАНД:**
+    text, markup = _help_main()
+    bot.reply_to(message, text, parse_mode="HTML", reply_markup=markup)
 
-🎯 Меню:
-/guild_menu /warriors_menu /items_menu /genetics_menu /trade_menu
 
-🐷 Хряки:
-/grow /feed /my /name /duel /achievements
-
-💰 Економіка:
-/balance /shop /daily /inventory
-
-🎰 Казино:
-/roulette /lottery /casino_create /casino_play
-
-🎓 Квіз:
-/quiz /quizstats
-
-🌐 Мова:
-/language
-
-👥 Чат:
-/members /userinfo <ID>
-
-💕 Генетика:
-/breed /genes /children /childbonus
-
-🏰 Гільдії:
-/createguild /guild /guildjoin /guildtop
-/contribute /promote /demote
-
-⚔️ Війни:
-/guild_territories /guild_capture /guild_income
-/guild_warriors /guild_buy_warrior /guild_defend
-/guild_attack /guild_defense_info
-/guild_war_declare /guild_war_battle /guild_war_status
-/guild_boss_spawn /guild_boss_attack
-
-🎒 Предмети:
-/inventory /use_item /guild_items /guild_claim_item
-/item_trade /item_trades /item_accept /item_cancel
-
-🏆 Турніри:
-/tournament create /join /start
-
-🎨 Скіни:
-/skins /buyskin /equipskin
-
-🐲 Боси:
-/boss /boss attack /boss info
-
-🐽 Свині:
-/pig /piglet /svinki /pigtime
-
-⚙️ Інше:
-/start /menu /help
-
-📁 **Повні інструкції онлайн:**
-{commands_url}
-
-**Всі команди з підкресленнями (_)!**"""
-    
-    # Створюємо inline кнопку
-    markup = types.InlineKeyboardMarkup()
-    markup.add(types.InlineKeyboardButton(
-        "📋 Відкрити всі команди",
-        url=commands_url
-    ))
-    
-    bot.reply_to(message, text, parse_mode="Markdown", reply_markup=markup)
+@bot.callback_query_handler(func=lambda call: call.data.startswith('helpsec_'))
+def help_section_callback(call):
+    key = call.data[len('helpsec_'):]
+    if key == 'main':
+        text, markup = _help_main()
+    elif key in _HELP_BY_KEY:
+        text, markup = _help_section(key)
+    else:
+        bot.answer_callback_query(call.id)
+        return
+    try:
+        bot.edit_message_text(text, call.message.chat.id, call.message.message_id,
+                              parse_mode="HTML", reply_markup=markup)
+    finally:
+        bot.answer_callback_query(call.id)
 
 
 @bot.message_handler(commands=['members'])
@@ -5258,8 +5316,15 @@ def quiz_callback(call):
         bot.edit_message_text(text, chat_id, call.message.message_id, parse_mode="Markdown")
 
     except Exception as e:
+        if 'query is too old' in str(e):
+            # Кнопку натиснули, поки бот перезапускався: відповідати вже пізно
+            logger.warning("⚠️ quiz_callback: застаріле натискання, пропущено")
+            return
         logger.error(f"❌ Помилка quiz_callback: {e}", exc_info=True)
-        bot.answer_callback_query(call.id, "Помилка!")
+        try:
+            bot.answer_callback_query(call.id, "Помилка!")
+        except Exception:
+            pass
 
 
 @bot.message_handler(commands=['quizstats'])
@@ -12825,7 +12890,7 @@ def admin_set_weight(message):
             return
         
         user_id = int(parts[1])
-        new_weight = int(parts[2])
+        new_weight = int(round(float(parts[2].replace(',', '.'))))
         
         hryak = get_hryak(user_id, message.chat.id)
         if not hryak:
@@ -12860,7 +12925,8 @@ def admin_add_weight(message):
             return
         
         user_id = int(parts[1])
-        add_kg = int(parts[2])
+        # Вага зберігається цілими кг, тож 14.88 округлюємо до 15
+        add_kg = int(round(float(parts[2].replace(',', '.'))))
         
         hryak = get_hryak(user_id, message.chat.id)
         if not hryak:
@@ -13138,7 +13204,8 @@ def admin_remove_weight(message):
             return
         
         user_id = int(parts[1])
-        remove_kg = int(parts[2])
+        # Вага зберігається цілими кг, тож 14.88 округлюємо до 15
+        remove_kg = int(round(float(parts[2].replace(',', '.'))))
         
         if remove_kg <= 0:
             bot.reply_to(message, "❌ Кількість має бути додатною!")

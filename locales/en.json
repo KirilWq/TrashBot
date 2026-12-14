@@ -1982,5 +1982,22 @@
 "🗺️ Карта територій": "🗺️ Territory map",
 "/guild_war_status - війни гільдії": "/guild_war_status - guild wars",
 "/feed - нагодувати (раз на 12 год)": "/feed - feed (once every 12 h)",
-"/name - змінити ім'я": "/name - change name"
+"/name - змінити ім'я": "/name - change name",
+"Допомога TrashBot": "TrashBot help",
+"Обери розділ, і я покажу його команди з поясненнями.": "Pick a section and I'll show its commands with short explanations.",
+"🐷 Хряк": "🐷 Hog",
+"💰 Економіка": "💰 Economy",
+"🎰 Казино та ігри": "🎰 Casino and games",
+"🎄 Івенти": "🎄 Events",
+"💕 Генетика й діти": "💕 Genetics and kids",
+"🏰 Гільдії": "🏰 Guilds",
+"⚔️ Війни гільдій": "⚔️ Guild wars",
+"🐽 Свині": "🐽 Pigs",
+"😈 Треш": "😈 Trash",
+"📊 Чат і адміни": "📊 Chat and admins",
+"⚙️ Налаштування": "⚙️ Settings",
+"Стан війни": "War status",
+"Бій у війні (раз на добу)": "War battle (once a day)",
+"Гіфка з поросятами": "Piglet GIF",
+"Відео зі свинячих каналів": "Video from pig channels"
 }
