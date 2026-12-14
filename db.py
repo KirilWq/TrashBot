@@ -1449,50 +1449,49 @@ def update_user_currency(user_id, chat_id, coins=None, xp=None, level=None):
         conn.close()
 
 def add_coins(user_id, chat_id, amount, apply_skin_bonus=True):
-    """Додає монети з урахуванням бонусів від скінів"""
+    """Додає монети з урахуванням бонусів від скінів.
+
+    Одним запитом (coins = coins + X): дві нагороди одночасно більше не губляться."""
     coin_bonus = 0
     all_bonus = 0
     if apply_skin_bonus:
         coin_bonus = get_skin_bonus(user_id, chat_id, 'coin_bonus')
         all_bonus = get_skin_bonus(user_id, chat_id, 'all_bonus')
-    
-    # Розраховуємо загальний бонус
+
     total_bonus = coin_bonus + all_bonus
-    final_amount = amount
-    
-    if total_bonus > 0:
-        bonus_coins = int(amount * total_bonus / 100)
-        final_amount = amount + bonus_coins
-        logger.debug(f"🎨 Coin bonus: coin={coin_bonus}% + all={all_bonus}% = +{bonus_coins} монет")
-    
-    current = get_user_currency(user_id, chat_id)
-    if current:
-        update_user_currency(user_id, chat_id, coins=current['coins'] + final_amount)
+    final_amount = int(amount)
+    if total_bonus > 0 and amount > 0:
+        final_amount = amount + int(amount * total_bonus / 100)
+
+    _q('''
+        INSERT INTO user_currencies (user_id, chat_id, coins, xp, level)
+        VALUES (%s, %s, GREATEST(0, %s), 0, 1)
+        ON CONFLICT (user_id, chat_id) DO UPDATE SET
+            coins = GREATEST(0, user_currencies.coins + %s)
+    ''', (user_id, chat_id, final_amount, final_amount))
+    return final_amount
 
 def add_xp(user_id, chat_id, amount, apply_skin_bonus=True):
-    """Додає XP з урахуванням бонусів від скінів"""
-    # Отримуємо бонуси від скіну
+    """Додає XP з урахуванням бонусів від скінів. Рівень кожні 100 XP, одним запитом."""
     xp_bonus = 0
     all_bonus = 0
     if apply_skin_bonus:
         xp_bonus = get_skin_bonus(user_id, chat_id, 'xp_bonus')
         all_bonus = get_skin_bonus(user_id, chat_id, 'all_bonus')
-    
-    # Розраховуємо загальний бонус
+
     total_bonus = xp_bonus + all_bonus
-    final_amount = amount
-    
-    if total_bonus > 0:
-        bonus_xp = int(amount * total_bonus / 100)
-        final_amount = amount + bonus_xp
-    
-    current = get_user_currency(user_id, chat_id)
-    if current:
-        new_xp = current['xp'] + final_amount
-        # Level up кожні 100 XP
-        new_level = current['level'] + (new_xp // 100)
-        new_xp = new_xp % 100
-        update_user_currency(user_id, chat_id, xp=new_xp, level=new_level)
+    final_amount = int(amount)
+    if total_bonus > 0 and amount > 0:
+        final_amount = amount + int(amount * total_bonus / 100)
+
+    _q('''
+        INSERT INTO user_currencies (user_id, chat_id, coins, xp, level)
+        VALUES (%s, %s, 0, MOD(GREATEST(0, %s), 100), 1 + GREATEST(0, %s) / 100)
+        ON CONFLICT (user_id, chat_id) DO UPDATE SET
+            level = user_currencies.level + (user_currencies.xp + %s) / 100,
+            xp = MOD(user_currencies.xp + %s, 100)
+    ''', (user_id, chat_id, final_amount, final_amount, max(0, final_amount), max(0, final_amount)))
+    return final_amount
 
 
 # ============================================
@@ -1849,8 +1848,8 @@ def get_user_quiz_progress(user_id, chat_id):
 
     cursor = conn.cursor()
     try:
-        # Отримуємо питання за сьогодні
-        today_start = int(time.time()) - (int(time.time()) % 86400)
+        # Питання за сьогодні (день за Києвом, як у квестів)
+        today_start = kyiv_day_start()
         
         cursor.execute('''
             SELECT question_id, correct FROM quiz_progress 
@@ -1916,8 +1915,8 @@ def get_quiz_stats(user_id, chat_id):
         total = int(row[0]) if row[0] else 0
         correct = int(row[1]) if row[1] else 0
         
-        # Сьогодні
-        today_start = int(time.time()) - (int(time.time()) % 86400)
+        # Сьогодні (день за Києвом)
+        today_start = kyiv_day_start()
         cursor.execute('''
             SELECT COUNT(*) FROM quiz_progress 
             WHERE user_id = %s AND chat_id = %s AND answered_at >= %s
@@ -5218,27 +5217,14 @@ def update_event_progress(user_id, event_id, chat_id, progress_add=1):
         conn.close()
 
 def claim_event_reward(user_id, event_id):
-    """Забрати нагороду за івент"""
-    conn = get_connection()
-    if not conn:
-        return False
-
-    cursor = conn.cursor()
-    try:
-        cursor.execute('''
-            UPDATE event_participation 
-            SET reward_claimed = TRUE, completed = TRUE
-            WHERE user_id = %s AND event_id = %s
-        ''', (user_id, event_id))
-        conn.commit()
-        return True
-    except Exception as e:
-        logger.error(f"❌ Помилка отримання нагороди івенту: {e}")
-        conn.rollback()
-        return False
-    finally:
-        cursor.close()
-        conn.close()
+    """Позначає нагороду за івент забраною. True лише перший раз (подвійне натискання не платить двічі)."""
+    row = _q('''
+        UPDATE event_participation
+        SET reward_claimed = TRUE, completed = TRUE
+        WHERE user_id = %s AND event_id = %s AND NOT COALESCE(reward_claimed, FALSE)
+        RETURNING id
+    ''', (user_id, event_id), fetch='one')
+    return row is not None
 
 
 # ============================================
@@ -8052,3 +8038,245 @@ def all_hryak_owners():
     """(user_id, chat_id) усіх хряків."""
     rows = _q('SELECT user_id, chat_id FROM hryaky', fetch='all')
     return [(int(r[0]), int(r[1])) for r in (rows or []) if r[0] and r[1]]
+
+
+# ============================================
+# ДРУГЕ ВЕЛИКЕ ОНОВЛЕННЯ (14.12.2026): атомарні дії, квести, адвент
+# ============================================
+
+def kyiv_day_start(ts=None):
+    """Unix-час початку сьогоднішнього дня за Києвом."""
+    from datetime import datetime, timedelta
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.fromtimestamp(ts if ts is not None else time.time(), ZoneInfo('Europe/Kiev'))
+    except Exception:
+        now = datetime.utcfromtimestamp((ts if ts is not None else time.time()) + 7200)
+        return int((now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(hours=2)).timestamp())
+    return int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+
+def ensure_update2_tables():
+    """Нові таблиці другого оновлення (лише додаються, наявні дані не чіпаються)."""
+    conn = get_connection()
+    if not conn:
+        return
+    cursor = conn.cursor()
+    try:
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS cooldowns (
+                user_id BIGINT, chat_id BIGINT, kind TEXT, last_at BIGINT,
+                PRIMARY KEY (user_id, chat_id, kind)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS advent_opened (
+                user_id BIGINT, day TEXT, chat_id BIGINT, gift TEXT, opened_at BIGINT,
+                PRIMARY KEY (user_id, day)
+            )
+        ''')
+        conn.commit()
+        logger.info("✅ Таблиці другого оновлення готові")
+    except Exception as e:
+        logger.error(f"❌ ensure_update2_tables: {e}")
+        conn.rollback()
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def claim_cooldown(user_id, chat_id, kind, seconds, now=None):
+    """Атомарно «займає» кулдаун. Повертає (True, 0), якщо дію можна робити зараз,
+    або (False, секунд_залишилось). Два одночасні натискання: пройде лише одне."""
+    now = int(now or time.time())
+    row = _q('''
+        INSERT INTO cooldowns (user_id, chat_id, kind, last_at) VALUES (%s, %s, %s, %s)
+        ON CONFLICT (user_id, chat_id, kind) DO UPDATE SET last_at = EXCLUDED.last_at
+        WHERE cooldowns.last_at <= %s
+        RETURNING last_at
+    ''', (user_id, chat_id, kind, now, now - int(seconds)), fetch='one')
+    if row is not None:
+        return True, 0
+    last = _q('SELECT last_at FROM cooldowns WHERE user_id = %s AND chat_id = %s AND kind = %s',
+              (user_id, chat_id, kind), fetch='one')
+    left = int(seconds) - (now - int(last[0])) if last else 0
+    return False, max(1, left)
+
+
+def release_cooldown(user_id, chat_id, kind, at):
+    """Повертає кулдаун, якщо дія не відбулась (наприклад, нема хряка)."""
+    _q('DELETE FROM cooldowns WHERE user_id = %s AND chat_id = %s AND kind = %s AND last_at = %s',
+       (user_id, chat_id, kind, int(at)))
+
+
+def get_cooldown_time(user_id, chat_id, kind):
+    row = _q('SELECT last_at FROM cooldowns WHERE user_id = %s AND chat_id = %s AND kind = %s',
+             (user_id, chat_id, kind), fetch='one')
+    return int(row[0]) if row else 0
+
+
+def claim_feed(key, now, cooldown):
+    """Атомарно позначає годування: last_feed = now, feed_count + 1, лише якщо кулдаун минув.
+    Повертає (weight, feed_count) або None, якщо ще рано (або хряка нема)."""
+    row = _q('''
+        UPDATE hryaky SET last_feed = %s, feed_count = COALESCE(feed_count, 0) + 1
+        WHERE key = %s AND (COALESCE(last_feed, 0) = 0 OR last_feed <= %s)
+        RETURNING weight, feed_count
+    ''', (int(now), key, int(now) - int(cooldown)), fetch='one')
+    if not row:
+        return None
+    return int(row[0] or 0), int(row[1] or 0)
+
+
+def add_hryak_weight(key, delta, need=None):
+    """Змінює вагу хряка одним запитом: вага не нижче 1 кг, максимум оновлюється.
+    need: якщо задано, зміна проходить лише коли вага >= need (ставка в казино).
+    Повертає (стара_вага, нова_вага) або None."""
+    conn = get_connection()
+    if not conn:
+        return None
+    cursor = conn.cursor()
+    try:
+        if need is None:
+            cursor.execute('SELECT weight FROM hryaky WHERE key = %s FOR UPDATE', (key,))
+        else:
+            cursor.execute('SELECT weight FROM hryaky WHERE key = %s AND weight >= %s FOR UPDATE', (key, int(need)))
+        row = cursor.fetchone()
+        if not row:
+            conn.rollback()
+            return None
+        old = int(row[0] or 0)
+        new = max(1, old + int(delta))
+        cursor.execute('UPDATE hryaky SET weight = %s, max_weight = GREATEST(COALESCE(max_weight, 0), %s) WHERE key = %s',
+                       (new, new, key))
+        try:
+            _log_weight(cursor, key, new)
+        except Exception:
+            pass
+        conn.commit()
+        return old, new
+    except Exception as e:
+        logger.error(f"❌ add_hryak_weight: {e}")
+        conn.rollback()
+        return None
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def claim_daily_bonus(user_id, chat_id, now=None, day=86400):
+    """Атомарно забирає /daily. Повертає (True, стрік) або (False, секунд_залишилось)."""
+    now = int(now or time.time())
+    row = _q('''
+        INSERT INTO daily_bonus (user_id, chat_id, last_claim, streak) VALUES (%s, %s, %s, 1)
+        ON CONFLICT (user_id, chat_id) DO UPDATE SET
+            streak = CASE WHEN COALESCE(daily_bonus.last_claim, 0) > %s THEN daily_bonus.streak + 1 ELSE 1 END,
+            last_claim = EXCLUDED.last_claim
+        WHERE COALESCE(daily_bonus.last_claim, 0) <= %s
+        RETURNING streak
+    ''', (user_id, chat_id, now, now - 2 * day, now - day), fetch='one')
+    if row is not None:
+        return True, int(row[0])
+    last = _q('SELECT last_claim FROM daily_bonus WHERE user_id = %s AND chat_id = %s', (user_id, chat_id), fetch='one')
+    left = day - (now - int(last[0] or 0)) if last else 0
+    return False, max(1, left)
+
+
+def quest_add_progress(user_id, chat_id, quest_id, inc, target):
+    """Атомарно додає прогрес квесту за сьогодні (за Києвом).
+    Повертає (progress, completed, claimed)."""
+    today = _quest_today()
+    row = _q('''
+        INSERT INTO daily_quests (user_id, chat_id, quest_id, progress, target, completed, claimed, reset_date)
+        VALUES (%s, %s, %s, LEAST(%s, %s), %s, %s >= %s, FALSE, %s)
+        ON CONFLICT (user_id, chat_id, quest_id) DO UPDATE SET
+            progress = CASE WHEN daily_quests.reset_date = EXCLUDED.reset_date
+                            THEN LEAST(daily_quests.progress + %s, EXCLUDED.target) ELSE EXCLUDED.progress END,
+            completed = CASE WHEN daily_quests.reset_date = EXCLUDED.reset_date
+                             THEN (daily_quests.completed OR daily_quests.progress + %s >= EXCLUDED.target)
+                             ELSE EXCLUDED.completed END,
+            claimed = CASE WHEN daily_quests.reset_date = EXCLUDED.reset_date THEN daily_quests.claimed ELSE FALSE END,
+            target = EXCLUDED.target,
+            reset_date = EXCLUDED.reset_date
+        RETURNING progress, completed, claimed
+    ''', (user_id, chat_id, quest_id, inc, target, target, inc, target, today, inc, inc), fetch='one')
+    if not row:
+        return 0, False, False
+    return int(row[0]), bool(row[1]), bool(row[2])
+
+
+def claim_all_quests_bonus(user_id, chat_id):
+    """Бонус за всі квести дня: True лише перший раз за день."""
+    today = _quest_today()
+    row = _q('''
+        INSERT INTO daily_quests (user_id, chat_id, quest_id, progress, target, completed, claimed, reset_date)
+        VALUES (%s, %s, '_all_done', 1, 1, TRUE, TRUE, %s)
+        ON CONFLICT (user_id, chat_id, quest_id) DO UPDATE SET reset_date = EXCLUDED.reset_date, claimed = TRUE, completed = TRUE
+        WHERE daily_quests.reset_date IS DISTINCT FROM EXCLUDED.reset_date
+        RETURNING quest_id
+    ''', (user_id, chat_id, today), fetch='one')
+    return row is not None
+
+
+def add_user_stat(user_id, chat_id, stat_name, amount=1):
+    """Атомарно збільшує лічильник у user_stats (лише відомі колонки)."""
+    if stat_name not in ('quests_completed', 'casino_wins', 'casino_losses', 'duels_won', 'duels_lost'):
+        return
+    _q(f'''
+        INSERT INTO user_stats (user_id, chat_id, {stat_name}) VALUES (%s, %s, %s)
+        ON CONFLICT (user_id, chat_id) DO UPDATE SET {stat_name} = COALESCE(user_stats.{stat_name}, 0) + %s
+    ''', (user_id, chat_id, amount, amount))
+
+
+def give_gift_flakes(gift_key, user_id, event_id, chat_id, amount):
+    """Подарунок сніжинок одному гравцю: позначка й сніжинки в одній транзакції.
+    True лише якщо цей гравець отримав подарунок саме зараз."""
+    conn = get_connection()
+    if not conn:
+        return False
+    cursor = conn.cursor()
+    try:
+        cursor.execute('INSERT INTO event_gifts_sent (gift_key, sent_at) VALUES (%s, %s) ON CONFLICT DO NOTHING',
+                       (f"{gift_key}:u:{user_id}", int(time.time())))
+        if cursor.rowcount == 0:
+            conn.rollback()
+            return False
+        cursor.execute('''
+            INSERT INTO event_participation (event_id, user_id, chat_id, progress, participated_at)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (event_id, user_id) DO UPDATE SET progress = event_participation.progress + %s
+        ''', (event_id, user_id, chat_id, amount, int(time.time()), amount))
+        conn.commit()
+        return True
+    except Exception as e:
+        logger.error(f"❌ give_gift_flakes: {e}")
+        conn.rollback()
+        return False
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def gift_already_sent(key):
+    row = _q('SELECT 1 FROM event_gifts_sent WHERE gift_key = %s', (key,), fetch='one')
+    return row is not None
+
+
+def open_advent(user_id, day, chat_id, gift):
+    """Віконце адвент-календаря: True лише перший раз за день."""
+    row = _q('''
+        INSERT INTO advent_opened (user_id, day, chat_id, gift, opened_at) VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT DO NOTHING RETURNING day
+    ''', (user_id, day, chat_id, gift, int(time.time())), fetch='one')
+    return row is not None
+
+
+def advent_count(user_id, since_day, until_day):
+    row = _q('SELECT COUNT(*) FROM advent_opened WHERE user_id = %s AND day >= %s AND day <= %s',
+             (user_id, since_day, until_day), fetch='one')
+    return int(row[0]) if row else 0
+
+
+def advent_opened_today(user_id, day):
+    row = _q('SELECT gift FROM advent_opened WHERE user_id = %s AND day = %s', (user_id, day), fetch='one')
+    return row[0] if row else None

@@ -143,6 +143,16 @@ def wallet_line(result):
     return f"\n💰 Скарбничка: +{n} монет" if n else ""
 
 
+def kyiv_now():
+    """Поточний час за Києвом."""
+    from datetime import datetime, timezone, timedelta
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo('Europe/Kiev'))
+    except Exception:
+        return datetime.now(timezone(timedelta(hours=2)))
+
+
 def feed_cd_of(hryak):
     """Кулдаун годування хряка в секундах (12 год або менше з прокачаною «Годівницею»)."""
     try:
@@ -180,9 +190,8 @@ def escape_markdown(text):
 init_db()
 logger.info("✅ База даних підключена")
 
-# Очищаємо дублікати івентів
-cleanup_duplicate_events()
-logger.info("✅ Дублікати івентів видалено")
+# Дублікати івентів більше не чистимо на кожному старті: init_db їх не створює,
+# а видалення івенту стирало б прогрес гравців у ньому.
 
 # Ставимо правильні дати сезонних івентів на цей рік
 sync_seasonal_event_dates(force=True)
@@ -227,6 +236,7 @@ import visuals
 import referrals
 import upgrades
 from db import get_weight_history, get_pig_rank
+import db as _db
 from i18n import no_translate
 i18n.install(bot)
 
@@ -291,18 +301,111 @@ manual_users = {}
 # Стандартні юзернейми, які завжди додаються до списку учасників чату
 DEFAULT_USERS = []
 
-# Щоденні квести (ключі збігаються з тими, що оновлюються в коді)
+# Щоденні квести. Щодня в кожному чаті випадають 3 з цього списку (однакові для всіх
+# у чаті), а нагорода приходить сама, щойно квест виконано.
+# 'where': 'group' — лише в групах.
 DAILY_QUESTS = {
     'feed_3_times': {'name': '🍽️ Годувальник', 'desc': 'Нагодуй хряка 2 рази за день', 'target': 2, 'reward_coins': 50, 'reward_xp': 20},
-    'win_2_duels': {'name': '⚔️ Дуелянт', 'desc': 'Виграй 2 дуелі', 'target': 2, 'reward_coins': 100, 'reward_xp': 40},
-    'lose_10kg': {'name': '🥗 Схуднення', 'desc': 'Хряк скине 10 кг або більше за одне годування', 'target': 1, 'reward_coins': 50, 'reward_xp': 20},
+    'feed_1': {'name': '🥣 Сніданок', 'desc': 'Нагодуй хряка', 'target': 1, 'reward_coins': 30, 'reward_xp': 10},
     'gain_20kg': {'name': '💪 Набір маси', 'desc': 'Хряк набере 20 кг або більше за одне годування', 'target': 1, 'reward_coins': 75, 'reward_xp': 30},
-    'chat_active': {'name': '💬 Балакун', 'desc': 'Напиши 50 повідомлень у чаті', 'target': 50, 'reward_coins': 75, 'reward_xp': 30},
-    'feed_friends': {'name': '🤝 Дружній', 'desc': 'Нагодуй хряка, коли в чаті 3+ гравців з хряками', 'target': 1, 'reward_coins': 50, 'reward_xp': 20},
+    'lose_10kg': {'name': '🥗 Схуднення', 'desc': 'Хряк скине 10 кг або більше за одне годування', 'target': 1, 'reward_coins': 50, 'reward_xp': 20},
+    'feed_friends': {'name': '🤝 Дружній', 'desc': 'Нагодуй хряка, коли в чаті 3+ гравців з хряками', 'target': 1, 'reward_coins': 50, 'reward_xp': 20, 'where': 'group'},
+    'win_2_duels': {'name': '⚔️ Дуелянт', 'desc': 'Виграй 2 дуелі', 'target': 2, 'reward_coins': 100, 'reward_xp': 40, 'where': 'group'},
+    'chat_active': {'name': '💬 Балакун', 'desc': 'Напиши 50 повідомлень у чаті', 'target': 50, 'reward_coins': 75, 'reward_xp': 30, 'where': 'group'},
+    'roulette_3': {'name': '🎰 Гравець', 'desc': 'Зіграй у рулетку 3 рази', 'target': 3, 'reward_coins': 50, 'reward_xp': 20},
+    'quiz_3': {'name': '🧠 Розумник', 'desc': 'Дай 3 правильні відповіді у квізі', 'target': 3, 'reward_coins': 50, 'reward_xp': 20},
+    'boss_hit': {'name': '🐉 Мисливець', 'desc': 'Вдар боса', 'target': 1, 'reward_coins': 50, 'reward_xp': 20, 'where': 'group'},
+    'pig_open': {'name': '🐽 Свинолюб', 'desc': 'Подивись свинку (/pig, /piglet або /svinki)', 'target': 1, 'reward_coins': 30, 'reward_xp': 10},
+    'daily_claim': {'name': '🎁 Щоденний', 'desc': 'Забери щоденний бонус (/daily)', 'target': 1, 'reward_coins': 30, 'reward_xp': 10},
 }
+QUESTS_PER_DAY = 3
+QUEST_ALL_BONUS = ('vitamins', 1)  # 🍎 за всі три квести дня
 
-# Годувати можна раз на 12 годин, тож за день це щонайбільше 2 рази
-FEED_QUEST_TARGET = DAILY_QUESTS['feed_3_times']['target']
+
+def todays_quests(chat_id):
+    """3 квести на сьогодні для цього чату (за Києвом, однакові для всіх у чаті)."""
+    day = kyiv_now().strftime('%Y-%m-%d')
+    is_group = chat_id < 0
+    pool = [qid for qid, q in DAILY_QUESTS.items() if is_group or q.get('where') != 'group']
+    # Годувальник і Сніданок не випадають разом
+    rng = random.Random(f"{day}:{chat_id}")
+    rng.shuffle(pool)
+    picked = []
+    for qid in pool:
+        if qid == 'feed_1' and 'feed_3_times' in picked:
+            continue
+        if qid == 'feed_3_times' and 'feed_1' in picked:
+            continue
+        picked.append(qid)
+        if len(picked) == QUESTS_PER_DAY:
+            break
+    return picked
+
+
+def quest_reward(user_id, chat_id, quest_id, festive=False):
+    """Видає нагороду за виконаний квест (лише один раз). Повертає рядок або None."""
+    q = DAILY_QUESTS.get(quest_id)
+    if not q or not claim_daily_quest(user_id, chat_id, quest_id):
+        return None
+    coins = add_coins(user_id, chat_id, q['reward_coins'])
+    add_xp(user_id, chat_id, q['reward_xp'])
+    _db.add_user_stat(user_id, chat_id, 'quests_completed', 1)
+    line = f"✅ Квест «{q['name']}» виконано: +{coins} монет, +{q['reward_xp']} XP"
+    if festive and christmas_event():
+        add_event_progress(user_id, chat_id, 'christmas', 1)
+        line += ", +1 ❄️"
+    return line
+
+
+def quest_all_bonus(user_id, chat_id):
+    """Бонус за всі 3 квести дня. Рядок або None."""
+    try:
+        today_ids = todays_quests(chat_id)
+        done = {q['quest_id'] for q in get_daily_quests(user_id, chat_id) if q.get('claimed')}
+        if all(qid in done for qid in today_ids) and _db.claim_all_quests_bonus(user_id, chat_id):
+            item, n = QUEST_ALL_BONUS
+            add_to_inventory(user_id, chat_id, item, n)
+            return "🌟 Усі квести дня виконано! Бонус: 🍎 вітаміни ×1"
+    except Exception as e:
+        logger.error(f"❌ quest_all_bonus: {e}")
+    return None
+
+
+def quest_event(user_id, chat_id, quest_id, inc=1):
+    """Подія для квесту. Якщо квест сьогодні в чаті і щойно виконаний — нагорода приходить одразу.
+    Повертає список рядків для повідомлення (порожній, якщо нічого не сталося)."""
+    try:
+        today_ids = todays_quests(chat_id)
+        if quest_id not in today_ids:
+            return []
+        q = DAILY_QUESTS[quest_id]
+        _progress, completed, claimed = _db.quest_add_progress(user_id, chat_id, quest_id, inc, q['target'])
+        if not completed or claimed:
+            return []
+        festive = today_ids and today_ids[0] == quest_id
+        line = quest_reward(user_id, chat_id, quest_id, festive=festive)
+        if not line:
+            return []
+        lines = [line]
+        bonus = quest_all_bonus(user_id, chat_id)
+        if bonus:
+            lines.append(bonus)
+        return lines
+    except Exception as e:
+        logger.error(f"❌ quest_event {quest_id}: {e}")
+        return []
+
+
+def quest_event_notify(message, user_id, chat_id, quest_id, inc=1):
+    """Те саме, але сам відповідає в чат рядком про виконаний квест."""
+    lines = quest_event(user_id, chat_id, quest_id, inc)
+    if lines:
+        try:
+            bot.reply_to(message, "\n".join(lines))
+        except Exception as e:
+            logger.error(f"❌ quest notify: {e}")
+    return lines
+
 
 # Замучені користувачі (реальний мут): {chat_id: {user_id: expire_time}}
 muted_users = {}
@@ -735,74 +838,59 @@ def grow_hryak(message):
         bot.reply_to(message, f"❌ Помилка: {e}")
 
 def feed_hryak(user_id, chat_id):
-    """Годує хряка (раз на 12 годин)"""
+    """Годує хряка (раз на 12 годин або рідше з «Годівницею»).
+
+    Кулдаун забирається одним запитом до БД, тож два швидкі натискання
+    не нагодують двічі, а вага змінюється відносно справжньої ваги в БД."""
     key = f"{chat_id}_{user_id}"
-    logger.debug(f"🍽️ Спроба годування: {key}")
+    now = int(time.time())
 
-    # Отримуємо хряка з БД (не з кешу!)
-    hryak = get_hryak(user_id, chat_id)
-
-    if not hryak:
-        logger.warning(f"❌ Немає хряка для {key}")
-        return None, "У тебе ще немає хряка! Введи /grow щоб отримати."
-
-    now = time.time()
-
-    # Логуємо для дебагу
-    logger.info(f"🔍 last_feed з БД: {hryak['last_feed']}, now: {now}, різниця: {now - hryak['last_feed']} сек")
-
-    # Перевіряємо чи пройшло 12 годин (або це перше годування)
     up_levels = upgrades.get_levels(user_id, chat_id)
     cooldown = upgrades.feed_cooldown(user_id, chat_id, up_levels)
-    if hryak['last_feed'] > 0 and now - hryak['last_feed'] < cooldown:
-        left = feed_reminders.time_left_text(cooldown - (now - hryak['last_feed']))
+
+    claimed = _db.claim_feed(key, now, cooldown)
+    if not claimed:
+        hryak = get_hryak(user_id, chat_id)
+        if not hryak:
+            return None, "У тебе ще немає хряка! Введи /grow щоб отримати."
+        left = feed_reminders.time_left_text(max(1, cooldown - (now - (hryak['last_feed'] or 0))))
         logger.info(f"⏳ Ще рано для {key}, залишилось {left}")
         if cooldown == 43200:
             return None, f"Ще рано! Годувати можна раз на 12 годин. Залишилось {left}."
         return None, f"Ще рано! З твоєю годівницею годувати можна раз на {cooldown // 3600} год. Залишилось {left}."
 
-    # Годуємо — блокуємо для thread safety
-    with hryak_lock:
-        hryak['last_feed'] = now
-        hryak['feed_count'] += 1
+    weight_before, feed_count = claimed
 
-        logger.info(f"💾 Оновлено last_feed={now} для {key}")
+    # Зміна ваги (від -10 до +30 кг), прокачка «Шлунок» і «Апетит» зсувають межі
+    low, high = upgrades.feed_range(up_levels)
+    change = random.randint(low, high)
 
-        # Зміна ваги (від -10 до +30 кг), прокачка «Шлунок» і «Апетит» зсувають межі
-        low, high = upgrades.feed_range(up_levels)
-        change = random.randint(low, high)
+    # Бонуси від скіну застосовуються до всіх змін ваги
+    skin_weight_bonus = get_skin_bonus(user_id, chat_id, 'weight_bonus')
+    skin_all_bonus = get_skin_bonus(user_id, chat_id, 'all_bonus')
+    total_bonus = skin_weight_bonus + skin_all_bonus
+    if total_bonus > 0:
+        bonus = int(abs(change) * total_bonus / 100)
+        if change > 0:
+            change += bonus
+        else:
+            change = min(0, change + bonus)
 
-        # Отримуємо бонуси від скіну
-        skin_weight_bonus = get_skin_bonus(user_id, chat_id, 'weight_bonus')
-        skin_all_bonus = get_skin_bonus(user_id, chat_id, 'all_bonus')
-        total_bonus = skin_weight_bonus + skin_all_bonus
+    # Баф для @terchizz - кращі шанси на набір ваги
+    if user_id == 1044325356:  # terchizz user ID
+        change = random.randint(max(-5, low), high + 5)
 
-        # Бонус застосовується до ВСІХ змін ваги (і позитивних, і негативних)
-        if total_bonus > 0:
-            bonus = int(abs(change) * total_bonus / 100)
-            if change > 0:
-                change += bonus  # Підсилюємо набір ваги
-            else:
-                change = min(0, change + bonus)  # Зменшуємо втрату (скін пом'якшує схуднення)
-            logger.info(f"🎨 Скін бонус: weight={skin_weight_bonus}% + all={skin_all_bonus}% = {change:+d} кг")
+    res = _db.add_hryak_weight(key, change)
+    if res:
+        old_weight, new_weight = res
+    else:
+        old_weight, new_weight = weight_before, max(1, weight_before + change)
 
-        # Баф для @terchizz - кращі шанси на набір ваги
-        if user_id == 1044325356:  # terchizz user ID
-            # Додатковий баф: від -5 до +35 замість -10 до +30
-            change = random.randint(max(-5, low), high + 5)
-            logger.info(f"🎁 @terchizz баф активовано: change={change}")
+    hryak = get_hryak(user_id, chat_id) or {
+        'user_id': user_id, 'chat_id': chat_id, 'name': 'Хряк', 'weight': new_weight,
+        'max_weight': new_weight, 'feed_count': feed_count, 'last_feed': now,
+    }
 
-        old_weight = hryak['weight']
-        hryak['weight'] = max(1, hryak['weight'] + change)
-
-        # Оновлюємо максимальну вагу
-        if hryak['weight'] > hryak['max_weight']:
-            hryak['max_weight'] = hryak['weight']
-
-        # Зберігаємо в кеш
-        hryaky_data[key] = hryak
-
-    save_hryak(hryak)
     referral_reward_after_feed(user_id, chat_id)
     bonus_coins = upgrades.feed_bonus_coins(up_levels)
     if bonus_coins:
@@ -810,15 +898,117 @@ def feed_hryak(user_id, chat_id):
 
     result = {
         'old_weight': old_weight,
-        'new_weight': hryak['weight'],
-        'change': change,
-        'feed_count': hryak['feed_count'],
+        'new_weight': new_weight,
+        'change': new_weight - old_weight,
+        'feed_count': feed_count,
         'hryak': hryak,
         'bonus_coins': bonus_coins,
         'up_levels': up_levels,
     }
-    logger.info(f"✅ Нагодовано {key}: {old_weight} → {hryak['weight']} кг ({change:+d})")
+    logger.info(f"✅ Нагодовано {key}: {old_weight} → {new_weight} кг ({change:+d})")
     return result, None
+
+
+def chat_player_count(chat_id):
+    """Скільки різних гравців з хряками в чаті (з кешу)."""
+    with hryak_lock:
+        return len({h.get('user_id') for h in hryaky_data.values() if h.get('chat_id') == chat_id})
+
+
+def after_feed(user_id, chat_id, result):
+    """Усе, що стається після будь-якого годування (у чаті, з меню, у веб-застосунку):
+    досягнення, квести, сніжинки, пригода. Повертає рядки для повідомлення (Markdown)."""
+    lines = []
+    actual_change = result['new_weight'] - result['old_weight']
+
+    # Досягнення
+    try:
+        hryak = get_hryak(user_id, chat_id)
+        unlocked = []
+        if hryak:
+            if actual_change < 0 and not hryak.get('has_lost_weight'):
+                hryak['has_lost_weight'] = True
+                unlocked.append('oy')
+            if actual_change >= 20:
+                hryak['max_gain'] = max(hryak.get('max_gain', 0) or 0, actual_change)
+                unlocked.append('monster')
+                hryak['max_gains_20'] = (hryak.get('max_gains_20', 0) or 0) + 1
+                if hryak['max_gains_20'] >= 5:
+                    unlocked.append('kormilets')
+            if kyiv_now().day == 1 and not hryak.get('fed_on_1st'):
+                hryak['fed_on_1st'] = True
+                unlocked.append('nova_nadiya')
+            if unlocked:
+                save_hryak(hryak)
+                lines.append("🏆 **Отримано досягнення:**\n" + "\n".join(f"• {ACHIEVEMENTS[a]['name']}" for a in unlocked))
+    except Exception as e:
+        logger.error(f"❌ after_feed досягнення: {e}")
+
+    # Квести
+    try:
+        q = []
+        q += quest_event(user_id, chat_id, 'feed_3_times')
+        q += quest_event(user_id, chat_id, 'feed_1')
+        if actual_change >= 20:
+            q += quest_event(user_id, chat_id, 'gain_20kg')
+        if actual_change <= -10:
+            q += quest_event(user_id, chat_id, 'lose_10kg')
+        if chat_player_count(chat_id) >= 3:
+            q += quest_event(user_id, chat_id, 'feed_friends')
+        lines += q
+    except Exception as e:
+        logger.error(f"❌ after_feed квести: {e}")
+
+    # 🐰 Великдень / 🎄 Різдво - годування дає яйця/сніжинки
+    add_event_progress(user_id, chat_id, 'easter', 1)
+    check_event_random_drop(user_id, chat_id, 'easter', 'годування хряка')
+    add_event_progress(user_id, chat_id, 'christmas', 1)
+    check_event_random_drop(user_id, chat_id, 'christmas', 'годування хряка')
+
+    # 🎲 Випадкова пригода (~7%)
+    adventure = feed_events.roll(chance=upgrades.adventure_chance(result.get('up_levels') or {}))
+    if adventure:
+        adv_text, adv_kg, adv_coins, adv_flakes = adventure
+        effects = []
+        if adv_kg:
+            if _db.add_hryak_weight(f"{chat_id}_{user_id}", adv_kg):
+                effects.append(f"{adv_kg:+d} кг")
+        if adv_coins:
+            add_coins(user_id, chat_id, adv_coins, apply_skin_bonus=False)
+            effects.append(f"+{adv_coins} монет")
+        if adv_flakes and christmas_event():
+            add_event_progress(user_id, chat_id, 'christmas', adv_flakes)
+            effects.append(f"+{adv_flakes} ❄️")
+        lines.append(f"🎲 **Пригода!** {adv_text}" + (f" ({', '.join(effects)})" if effects else ""))
+    return lines
+
+
+def feed_full(user_id, chat_id):
+    """Годування з нагородою і всім, що після нього. Повертає (text_markdown, error, result, extra_lines)."""
+    result, error = feed_hryak(user_id, chat_id)
+    if error:
+        return None, error, None, []
+    actual_change = result['new_weight'] - result['old_weight']
+    add_coins(user_id, chat_id, 5)
+    add_xp(user_id, chat_id, 2)
+    if actual_change > 0:
+        emoji, title, text_change = "📈", "**Хряк наївся!**", f"+{actual_change} кг"
+    elif actual_change < 0:
+        emoji, title, text_change = "📉", "**Хряк схуд!**", f"{actual_change} кг"
+    else:
+        emoji, title, text_change = "➡️", "**Вага не змінилась!**", "0 кг"
+    hryak_name = escape_markdown(result['hryak'].get('name', 'Хряк'))
+    text = f"""{emoji} {title}
+
+Вага: {result['old_weight']} → {result['new_weight']} кг ({text_change})
+Всього нагодовано: {result['feed_count']} разів
+💰 Нагорода: +5 монет, +2 XP{wallet_line(result)}
+
+🐷 {hryak_name}"""
+    extra = after_feed(user_id, chat_id, result)
+    if extra:
+        text += "\n\n" + "\n\n".join(extra)
+    return text, None, result, extra
 
 # ============================================
 # КАЗИНО - РУЛЕТКА
@@ -911,141 +1101,15 @@ def feed_hryak_cmd(message):
     logger.info(f"🐷 /feed: chat_id={chat_id}, user_id={user_id}")
 
     try:
-        result, error = feed_hryak(user_id, chat_id)
+        text, error, result, _extra = feed_full(user_id, chat_id)
 
         if error:
             if error.startswith("Ще рано!"):
                 # Не помилка, а звичайний кулдаун: пропонуємо нагадати
-                logger.info(f"⏳ /feed кулдаун: {error}")
                 bot.reply_to(message, f"⏳ {error}", reply_markup=feed_reminders.markup())
             else:
-                logger.warning(f"❌ /feed помилка: {error}")
                 bot.reply_to(message, f"❌ {error}")
             return
-
-        logger.info(f"✅ Результат годування: {result}")
-
-        # Формуємо повідомлення
-        actual_change = result['new_weight'] - result['old_weight']
-
-        # Нагорода за годування
-        add_coins(user_id, chat_id, 5)
-        add_xp(user_id, chat_id, 2)
-
-        if actual_change > 0:
-            emoji = "📈"
-            title = "**Хряк наївся!**"
-            text_change = f"+{actual_change} кг"
-        elif actual_change < 0:
-            emoji = "📉"
-            title = "**Хряк схуд!**"
-            text_change = f"{actual_change} кг"
-        else:
-            emoji = "➡️"
-            title = "**Вага не змінилась!**"
-            text_change = "0 кг"
-
-        # Екрануємо спеціальні символи в імені хряка
-        hryak_name = escape_markdown(result['hryak']['name'])
-
-        text = f"""{emoji} {title}
-
-Вага: {result['old_weight']} → {result['new_weight']} кг ({text_change})
-Всього нагодовано: {result['feed_count']} разів
-💰 Нагорода: +5 монет, +2 XP{wallet_line(result)}
-
-🐷 {hryak_name}"""
-
-        # Перевіряємо досягнення
-        unlocked = []
-        hryak = result['hryak']
-
-        if actual_change < 0 and not hryak.get('has_lost_weight'):
-            hryak['has_lost_weight'] = True
-            unlocked.append('oy')
-
-        if actual_change == 20:
-            hryak['max_gain'] = max(hryak.get('max_gain', 0), 20)
-            if hryak.get('max_gain', 0) >= 20:
-                unlocked.append('monster')
-
-        if actual_change == 20:
-            hryak['max_gains_20'] = hryak.get('max_gains_20', 0) + 1
-            if hryak['max_gains_20'] >= 5:
-                unlocked.append('kormilets')
-
-        import datetime
-        now = datetime.datetime.now()
-        if now.day == 1:
-            hryak['fed_on_1st'] = True
-            unlocked.append('nova_nadiya')
-
-        if unlocked:
-            save_hryak(hryak)
-            text += "\n\n🏆 **Отримано досягнення:**\n"
-            for ach in unlocked:
-                text += f"• {ACHIEVEMENTS[ach]['name']}\n"
-
-        # Оновлюємо прогрес квестів
-        quests = get_daily_quests(user_id, chat_id)
-        quest_progress = {q['quest_id']: q for q in quests}
-        
-        # Квест: нагодуй 3 рази
-        feed_quest = quest_progress.get('feed_3_times', {'progress': 0, 'target': FEED_QUEST_TARGET})
-        new_feed_progress = min(feed_quest['progress'] + 1, FEED_QUEST_TARGET)
-        feed_completed = new_feed_progress >= FEED_QUEST_TARGET
-        update_daily_quest(user_id, chat_id, 'feed_3_times', new_feed_progress, FEED_QUEST_TARGET, completed=feed_completed)
-        
-        # Квест: набір 20 кг
-        if actual_change >= 20:
-            gain_quest = quest_progress.get('gain_20kg', {'progress': 0, 'target': 1})
-            new_gain_progress = min(gain_quest['progress'] + 1, gain_quest['target'])
-            gain_completed = new_gain_progress >= gain_quest['target']
-            update_daily_quest(user_id, chat_id, 'gain_20kg', new_gain_progress, 1, completed=gain_completed)
-        
-        # Квест: схуднення на 10 кг
-        if actual_change <= -10:
-            lose_quest = quest_progress.get('lose_10kg', {'progress': 0, 'target': 1})
-            lose_completed = True
-            update_daily_quest(user_id, chat_id, 'lose_10kg', 1, 1, completed=lose_completed)
-
-        # Квест: дружній (нагодуй хряка коли 3+ гравців з хряками в чаті)
-        players_with_hryak = set()
-        for key, h in hryaky_data.items():
-            if h.get('chat_id') == chat_id:
-                players_with_hryak.add(h['user_id'])
-        if len(players_with_hryak) >= 3:
-            ff_quest = quest_progress.get('feed_friends', {'progress': 0, 'target': 1})
-            new_ff_progress = min(ff_quest['progress'] + 1, ff_quest['target'])
-            ff_completed = new_ff_progress >= ff_quest['target']
-            update_daily_quest(user_id, chat_id, 'feed_friends', new_ff_progress, 1, completed=ff_completed)
-
-        # 🐰 ІВЕНТ: Великдень - годування = пошук яєць
-        add_event_progress(user_id, chat_id, 'easter', 1)
-        check_event_random_drop(user_id, chat_id, 'easter', 'годування хряка')
-        # 🎄 ІВЕНТ: Різдво - ті самі дії дають сніжинки
-        add_event_progress(user_id, chat_id, 'christmas', 1)
-        check_event_random_drop(user_id, chat_id, 'christmas', 'годування хряка')
-
-        # 🎲 Випадкова пригода (~7%)
-        adventure = feed_events.roll(chance=upgrades.adventure_chance(result.get('up_levels') or {}))
-        if adventure:
-            adv_text, adv_kg, adv_coins, adv_flakes = adventure
-            effects = []
-            if adv_kg:
-                fresh = get_hryak(user_id, chat_id)
-                if fresh:
-                    fresh['weight'] = max(1, fresh['weight'] + adv_kg)
-                    fresh['max_weight'] = max(fresh['max_weight'], fresh['weight'])
-                    save_hryak(fresh)
-                    effects.append(f"{adv_kg:+d} кг")
-            if adv_coins:
-                add_coins(user_id, chat_id, adv_coins, apply_skin_bonus=False)
-                effects.append(f"+{adv_coins} монет")
-            if adv_flakes and christmas_event():
-                add_event_progress(user_id, chat_id, 'christmas', adv_flakes)
-                effects.append(f"+{adv_flakes} ❄️")
-            text += f"\n\n🎲 **Пригода!** {adv_text}" + (f" ({', '.join(effects)})" if effects else "")
 
         bot.reply_to(message, text, parse_mode="Markdown")
         logger.info(f"✅ /feed успішно для {user_id}")
@@ -1472,6 +1536,11 @@ def duel_accept_callback(call):
         bot.answer_callback_query(call.id, f"⏳ Ти ще в кулдауні! Залишилось: {hours_left} год {minutes_left} хв", show_alert=True)
         return
 
+    # Один виклик — одна дуель: два швидкі натискання «Прийняти» не зіграють її двічі
+    if not mark_gift_sent(f"duel:{chat_id}:{call.message.message_id}"):
+        bot.answer_callback_query(call.id, "⚔️ Цю дуель уже прийнято.", show_alert=True)
+        return
+
     # Розраховуємо результат з урахуванням бонусів скінів
     result = calculate_duel_result(
         challenger_hryak, 
@@ -1589,13 +1658,9 @@ def duel_accept_callback(call):
     else:
         winner_user_id = None
     
+    quest_lines = []
     if winner_user_id:
-        quests = get_daily_quests(winner_user_id, chat_id)
-        quest_progress = {q['quest_id']: q for q in quests}
-        duel_quest = quest_progress.get('win_2_duels', {'progress': 0, 'target': 2})
-        new_progress = min(duel_quest['progress'] + 1, 2)
-        completed = new_progress >= 2
-        update_daily_quest(winner_user_id, chat_id, 'win_2_duels', new_progress, 2, completed=completed)
+        quest_lines = quest_event(winner_user_id, chat_id, 'win_2_duels')
 
         # 🐰 ІВЕНТ: Великдень - перемога в дуелі = прогрес
         add_event_progress(winner_user_id, chat_id, 'easter', 1)
@@ -1608,7 +1673,7 @@ def duel_accept_callback(call):
     bot.edit_message_text(
         chat_id=chat_id,
         message_id=call.message.message_id,
-        text=f"🥊 **ВИКЛИК НА ДУЕЛЬ!**\n\nПрийняв: {opponent_name}\n\n{result_text}",
+        text=f"🥊 **ВИКЛИК НА ДУЕЛЬ!**\n\nПрийняв: {opponent_name}\n\n{result_text}" + ("\n\n" + "\n".join(quest_lines) if quest_lines else ""),
         parse_mode="Markdown"
     )
 
@@ -1617,100 +1682,105 @@ def duel_accept_callback(call):
 # КОМАНДИ ЩОДЕННИХ КВЕСТІВ
 # ============================================
 
+def quests_text(user_id, chat_id):
+    """Текст /quests і кнопка «Забрати все», якщо щось лишилось незабраним."""
+    quest_progress = {q['quest_id']: q for q in get_daily_quests(user_id, chat_id)}
+    today_ids = todays_quests(chat_id)
+    text = "📋 **КВЕСТИ НА СЬОГОДНІ**\n\n"
+    leftover = False
+    for i, quest_id in enumerate(today_ids):
+        q = DAILY_QUESTS[quest_id]
+        pd = quest_progress.get(quest_id, {'progress': 0, 'completed': False, 'claimed': False})
+        if pd['claimed']:
+            status = "✅ Виконано, нагороду отримано"
+        elif pd['completed']:
+            status = "🎁 Готово, нагорода чекає"
+            leftover = True
+        else:
+            status = f"📊 {pd['progress']}/{q['target']}"
+        festive = " 🎄" if i == 0 and christmas_event() else ""
+        text += f"**{q['name']}**{festive} - {q['desc']}\n"
+        text += f"  _Нагорода: {q['reward_coins']} монет, {q['reward_xp']} XP_\n"
+        text += f"  {status}\n\n"
+    # Виконані, але незабрані квести не з сьогоднішньої трійки (наприклад, з до оновлення)
+    for quest_id, pd in quest_progress.items():
+        if quest_id in DAILY_QUESTS and quest_id not in today_ids and pd['completed'] and not pd['claimed']:
+            leftover = True
+    text += "💡 Нагорода приходить сама, щойно квест виконано."
+    if christmas_event():
+        text += " Святковий квест 🎄 дає ще +1 ❄️."
+    text += "\n🌟 За всі три квести дня: 🍎 вітаміни ×1.\n🔄 Нові квести щодня опівночі за Києвом."
+    markup = None
+    if leftover:
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("🎁 Забрати все", callback_data=f"qclaimall_{user_id}"))
+    return text, markup
+
+
+def claim_leftover_quests(user_id, chat_id):
+    """Забирає всі виконані, але не забрані сьогоднішні квести. Повертає рядки."""
+    lines = []
+    for q in get_daily_quests(user_id, chat_id):
+        if q['quest_id'] in DAILY_QUESTS and q['completed'] and not q['claimed']:
+            line = quest_reward(user_id, chat_id, q['quest_id'])
+            if line:
+                lines.append(line)
+    if lines:
+        bonus = quest_all_bonus(user_id, chat_id)
+        if bonus:
+            lines.append(bonus)
+    return lines
+
+
 @bot.message_handler(commands=['quests'])
 def quests_cmd(message):
-    """Показати доступні квести"""
+    """Показати квести на сьогодні"""
     chat_id = message.chat.id
     user_id = message.from_user.id
-
     try:
-        quests = get_daily_quests(user_id, chat_id)
-        quest_progress = {q['quest_id']: q for q in quests}
-        
-        text = "📋 **ЩОДЕННІ КВЕСТИ**\n\n"
-
-        for quest_id, quest_info in DAILY_QUESTS.items():
-            progress_data = quest_progress.get(quest_id, {'progress': 0, 'completed': False, 'claimed': False})
-            progress = progress_data['progress']
-            target = quest_info['target']
-            completed = progress_data['completed']
-            claimed = progress_data['claimed']
-
-            if claimed:
-                status = "✅ Забрано"
-            elif completed:
-                status = "🎁 Готово до нагороди!"
-            else:
-                status = f"📊 {progress}/{target}"
-
-            text += f"**{quest_info['name']}** - {quest_info['desc']}\n"
-            text += f"  _Нагорода: {quest_info['reward_coins']} монет, {quest_info['reward_xp']} XP_\n"
-            text += f"  {status}\n\n"
-
-        text += "🔄 Квести оновлюються щодня опівночі за Києвом.\n"
-        text += "\n_Використовуй:_ `/questclaim <quest_id>` - забрати нагороду\n\n"
-        text += "**Доступні квести:**\n"
-        text += "• `feed_3_times` - Годувальник\n"
-        text += "• `win_2_duels` - Дуелянт\n"
-        text += "• `lose_10kg` - Схуднення\n"
-        text += "• `gain_20kg` - Набір маси\n"
-        text += "• `chat_active` - Балакун\n"
-        text += "• `feed_friends` - Дружній"
-
-        bot.reply_to(message, text, parse_mode="Markdown")
+        text, markup = quests_text(user_id, chat_id)
+        bot.reply_to(message, text, parse_mode="Markdown", reply_markup=markup)
     except Exception as e:
         logger.error(f"❌ Помилка /quests: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
+        bot.reply_to(message, "❌ Не вдалося показати квести, спробуй ще раз.")
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('qclaimall_'))
+def quests_claim_all_callback(call):
+    """Кнопка «Забрати все» під /quests."""
+    try:
+        owner = int(call.data.split('_', 1)[1])
+        if call.from_user.id != owner:
+            bot.answer_callback_query(call.id, "Це квести іншого гравця. Напиши /quests", show_alert=True)
+            return
+        chat_id = call.message.chat.id
+        lines = claim_leftover_quests(owner, chat_id)
+        bot.answer_callback_query(call.id, "Готово!" if lines else "Нема що забирати")
+        text, markup = quests_text(owner, chat_id)
+        if lines:
+            text = "\n".join(lines) + "\n\n" + text
+        try:
+            bot.edit_message_text(text, chat_id, call.message.message_id, parse_mode="Markdown", reply_markup=markup)
+        except Exception:
+            pass
+    except Exception as e:
+        logger.error(f"❌ qclaimall: {e}", exc_info=True)
 
 
 @bot.message_handler(commands=['questclaim'])
 def questclaim_cmd(message):
-    """Забрати нагороду за квест"""
+    """Забрати нагороди за виконані квести (тепер вони приходять самі, це на всяк випадок)."""
     chat_id = message.chat.id
     user_id = message.from_user.id
-
     try:
-        parts = message.text.split(maxsplit=1)
-        if len(parts) < 2:
-            bot.reply_to(message, "❌ Вкажіть ID квесту!\nПриклад: /questclaim feed_3_times")
-            return
-        
-        quest_id = parts[1]
-        
-        if quest_id not in DAILY_QUESTS:
-            bot.reply_to(message, f"❌ Квест '{quest_id}' не знайдено!")
-            return
-        
-        quests = get_daily_quests(user_id, chat_id)
-        quest_progress = {q['quest_id']: q for q in quests}
-        progress_data = quest_progress.get(quest_id, {'progress': 0, 'completed': False, 'claimed': False})
-        
-        if progress_data.get('claimed', False):
-            bot.reply_to(message, "❌ Нагороду вже забрано!")
-            return
-        
-        if not progress_data.get('completed', False):
-            bot.reply_to(message, f"❌ Квест не виконано! Прогрес: {progress_data['progress']}/{DAILY_QUESTS[quest_id]['target']}")
-            return
-        
-        # Спочатку позначаємо як забране (атомарно), потім видаємо нагороду
-        quest_info = DAILY_QUESTS[quest_id]
-        if not claim_daily_quest(user_id, chat_id, quest_id):
-            bot.reply_to(message, "❌ Нагороду вже забрано!")
-            return
-        add_coins(user_id, chat_id, quest_info['reward_coins'])
-        add_xp(user_id, chat_id, quest_info['reward_xp'])
-        
-        text = f"""🎉 **НАГОРОДА ОТРИМАНА!**
-
-Квест: {quest_info['name']}
-💰 Монет: +{quest_info['reward_coins']}
-⭐ XP: +{quest_info['reward_xp']}"""
-        
-        bot.reply_to(message, text, parse_mode="Markdown")
+        lines = claim_leftover_quests(user_id, chat_id)
+        if lines:
+            bot.reply_to(message, "🎉 НАГОРОДА ОТРИМАНА!\n\n" + "\n".join(lines))
+        else:
+            bot.reply_to(message, "✅ Незабраних нагород нема. Нагорода за квест приходить сама, щойно квест виконано. Подивитись квести: /quests")
     except Exception as e:
         logger.error(f"❌ Помилка /questclaim: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
+        bot.reply_to(message, "❌ Не вдалося забрати нагороду, спробуй ще раз.")
 
 
 # ============================================
@@ -1804,26 +1874,28 @@ def roulette_cmd(message):
             elif result_number == 7:
                 refund = True  # Повернення ставки при 7
 
-        # Оновлюємо вагу
+        # Оновлюємо вагу одним запитом до БД: ставка діє, лише якщо вага ще є
+        key = f"{chat_id}_{user_id}"
         if refund:
             result_text = "↩️ Випало 7, ставку повернуто"
-        elif win:
-            hryak['weight'] += win_amount - amount  # Додаємо виграш мінус ставка
-            result_text = f"✅ ВИГРАШ!"
-
-            # Оновлюємо статистику казино
-            increment_user_stat(user_id, chat_id, 'casino_wins')
-            # Оновлюємо квести казино
-            update_casino_quest(user_id, chat_id, True)
+            new_weight = hryak['weight']
         else:
-            hryak['weight'] -= amount
-            result_text = f"❌ ПРОГРАШ!"
-
-            # Оновлюємо статистику казино
-            increment_user_stat(user_id, chat_id, 'casino_losses')
-            update_casino_quest(user_id, chat_id, False)
-
-        save_hryak(hryak)
+            delta = (win_amount - amount) if win else -amount
+            res = _db.add_hryak_weight(key, delta, need=amount)
+            if not res:
+                bot.reply_to(message, "❌ Недостатньо ваги для цієї ставки!")
+                return
+            new_weight = res[1]
+            if win:
+                result_text = "✅ ВИГРАШ!"
+                _db.add_user_stat(user_id, chat_id, 'casino_wins', 1)
+                update_casino_quest(user_id, chat_id, True)
+            else:
+                result_text = "❌ ПРОГРАШ!"
+                if new_weight == 1 and amount >= hryak['weight']:
+                    result_text += " Хряк лишився з 1 кг, але живий."
+                _db.add_user_stat(user_id, chat_id, 'casino_losses', 1)
+                update_casino_quest(user_id, chat_id, False)
 
         text = f"""🎰 РУЛЕТКА
 
@@ -1832,7 +1904,10 @@ def roulette_cmd(message):
 Ставка: {amount} кг
 {result_text}
 
-Нова вага: {hryak['weight']} кг"""
+Нова вага: {new_weight} кг"""
+        q_lines = quest_event(user_id, chat_id, 'roulette_3')
+        if q_lines:
+            text += "\n\n" + "\n".join(q_lines)
 
         bot.reply_to(message, text)
     except Exception as e:
@@ -1870,9 +1945,6 @@ def lottery_cmd(message):
         # Отримуємо лотерею (якщо база недоступна, граємо з джекпотом за замовчуванням)
         lottery = get_lottery(chat_id) or {'jackpot': 1000, 'last_draw': 0, 'participants': []}
 
-        # Знімаємо вагу
-        hryak['weight'] -= ticket_cost
-        
         # Додаємо до джекпоту 10%
         jackpot_contribution = max(1, int(ticket_cost * 0.1))  # хоча б 1 кг, інакше джекпот не росте
         lottery['jackpot'] += jackpot_contribution
@@ -1899,12 +1971,15 @@ def lottery_cmd(message):
             win_amount = lottery['jackpot']
             lottery['jackpot'] = 1000  # Скидаємо джекпот
         
-        # Додаємо виграш
-        hryak['weight'] += win_amount
-        
+        # Квиток і виграш одним запитом до БД
+        res = _db.add_hryak_weight(f"{chat_id}_{user_id}", win_amount - ticket_cost, need=ticket_cost)
+        if not res:
+            bot.reply_to(message, f"❌ Недостатньо ваги! Потрібно {ticket_cost} кг")
+            return
+        hryak['weight'] = res[1]
+
         # Оновлюємо лотерею
         update_lottery(chat_id, lottery['jackpot'], int(time.time()), lottery['participants'])
-        save_hryak(hryak)
         
         win_texts = {
             'nothing': "❌ Нічого",
@@ -2192,12 +2267,7 @@ def team_battle_start_callback(call):
         
         # Оновлюємо квести за перемогу в дуелі
         for player in winner_team:
-            quests = get_daily_quests(player['user_id'], chat_id)
-            quest_progress = {q['quest_id']: q for q in quests}
-            duel_quest = quest_progress.get('win_2_duels', {'progress': 0, 'target': 2})
-            new_progress = min(duel_quest['progress'] + 1, 2)
-            completed = new_progress >= 2
-            update_daily_quest(player['user_id'], chat_id, 'win_2_duels', new_progress, 2, completed=completed)
+            quest_event(player['user_id'], chat_id, 'win_2_duels')
         
         text = f"""⚔️ **РЕЗУЛЬТАТИ КОМАНДНОЇ БИТВИ!**
 
@@ -2398,100 +2468,16 @@ def menu_callback(call):
         else:
             now = time.time()
 
-            # Якщо last_feed = 0, значить ще не годував — можна годувати
-            if hryak['last_feed'] == 0:
-                # Годуємо хряка
-                result, error = feed_hryak(user_id, chat_id)
-                if result:
-                    change = result['new_weight'] - result['old_weight']
-                    if change > 0:
-                        emoji = "📈"
-                        title = "**Хряк наївся!**"
-                        text_change = f"+{change} кг"
-                    elif change < 0:
-                        emoji = "📉"
-                        title = "**Хряк схуд!**"
-                        text_change = f"{change} кг"
-                    else:
-                        emoji = "➡️"
-                        title = "**Вага не змінилась!**"
-                        text_change = "0 кг"
-
-                    # Add rewards
-                    add_coins(user_id, chat_id, 5)
-                    add_xp(user_id, chat_id, 2)
-
-                    # Екрануємо спеціальні символи в імені хряка
-                    hryak_name = escape_markdown(result['hryak']['name'])
-
-                    text = f"""{emoji} {title}
-
-Вага: {result['old_weight']} → {result['new_weight']} кг ({text_change})
-Всього нагодовано: {result['feed_count']} разів
-💰 Нагорода: +5 монет, +2 XP{wallet_line(result)}
-
-🐷 {hryak_name}"""
-                    
-                    # Update quests
-                    quests = get_daily_quests(user_id, chat_id)
-                    quest_progress = {q['quest_id']: q for q in quests}
-                    feed_quest = quest_progress.get('feed_3_times', {'progress': 0, 'target': FEED_QUEST_TARGET})
-                    new_feed_progress = min(feed_quest['progress'] + 1, FEED_QUEST_TARGET)
-                    feed_completed = new_feed_progress >= FEED_QUEST_TARGET
-                    update_daily_quest(user_id, chat_id, 'feed_3_times', new_feed_progress, FEED_QUEST_TARGET, completed=feed_completed)
-                else:
-                    text = "❌ Помилка годування!"
-            else:
-                time_left = feed_cd_of(hryak) - (now - hryak['last_feed'])
-                if time_left <= 0:
-                    # Годуємо хряка
-                    result, error = feed_hryak(user_id, chat_id)
-                    if result:
-                        change = result['new_weight'] - result['old_weight']
-                        if change > 0:
-                            emoji = "📈"
-                            title = "**Хряк наївся!**"
-                            text_change = f"+{change} кг"
-                        elif change < 0:
-                            emoji = "📉"
-                            title = "**Хряк схуд!**"
-                            text_change = f"{change} кг"
-                        else:
-                            emoji = "➡️"
-                            title = "**Вага не змінилась!**"
-                            text_change = "0 кг"
-
-                        # Add rewards
-                        add_coins(user_id, chat_id, 5)
-                        add_xp(user_id, chat_id, 2)
-
-                        # Екрануємо спеціальні символи в імені хряка
-                        hryak_name = escape_markdown(result['hryak']['name'])
-
-                        text = f"""{emoji} {title}
-
-Вага: {result['old_weight']} → {result['new_weight']} кг ({text_change})
-Всього нагодовано: {result['feed_count']} разів
-💰 Нагорода: +5 монет, +2 XP{wallet_line(result)}
-
-🐷 {hryak_name}"""
-                        
-                        # Update quests
-                        quests = get_daily_quests(user_id, chat_id)
-                        quest_progress = {q['quest_id']: q for q in quests}
-                        feed_quest = quest_progress.get('feed_3_times', {'progress': 0, 'target': FEED_QUEST_TARGET})
-                        new_feed_progress = min(feed_quest['progress'] + 1, FEED_QUEST_TARGET)
-                        feed_completed = new_feed_progress >= FEED_QUEST_TARGET
-                        update_daily_quest(user_id, chat_id, 'feed_3_times', new_feed_progress, FEED_QUEST_TARGET, completed=feed_completed)
-                    else:
-                        text = "❌ Помилка годування!"
-                else:
-                    hours = int(time_left / 3600)
-                    minutes = int((time_left % 3600) / 60)
-                    # Екрануємо спеціальні символи в імені хряка
+            ftext, ferror, _fres, _fx = feed_full(user_id, chat_id)
+            if ferror:
+                if ferror.startswith("Ще рано!"):
                     hryak_name = escape_markdown(hryak['name'])
-                    text = f"⏳ **Ще рано!**\n\nЗалишилось: {feed_reminders.time_left_text(time_left)}\n\n🐷 {hryak_name}"
+                    text = f"⏳ {ferror}\n\n🐷 {hryak_name}"
                     menu_markup = feed_reminders.markup()
+                else:
+                    text = f"❌ {ferror}"
+            else:
+                text = ftext
 
     elif command == 'my':
         hryak = get_hryak(user_id, chat_id)
@@ -3535,7 +3521,7 @@ HELP_SECTIONS = [
     ]),
     ('eco', "💰 Економіка", [
         ('balance', "Баланс монет і XP"), ('daily', "Щоденний бонус"),
-        ('quests', "Щоденні квести"), ('questclaim', "Забрати нагороду за квест"),
+        ('quests', "3 квести на сьогодні (нагорода сама)"), ('questclaim', "Забрати незабрані нагороди"),
         ('shop', "Магазин"), ('buy', "Купити предмет"),
         ('inventory', "Інвентар"), ('use', "Використати предмет"),
         ('skins', "Мої скіни"), ('buyskin', "Купити скін"), ('equipskin', "Одягнути скін"),
@@ -3551,7 +3537,8 @@ HELP_SECTIONS = [
         ('boss', "Бос-дуелі"), ('tournament', "Турніри"),
     ]),
     ('events', "🎄 Івенти", [
-        ('events', "Сезонні івенти"), ('eventjoin', "Приєднатися до івенту"),
+        ('events', "Сезонні івенти"), ('advent', "Адвент-календар (14.12–14.01)"),
+        ('eventjoin', "Приєднатися до івенту"),
         ('eventprogress', "Мій прогрес в івентах"), ('eventsclaim', "Забрати нагороду за івент"),
     ]),
     ('family', "💕 Генетика й діти", [
@@ -4237,80 +4224,21 @@ def on_chat_member_update(message):
             print(f"❌ Помилка завантаження учасників: {e}")
 
         # Привітальне повідомлення
-        welcome_text = """🔥 **TRASH BOT** тепер у цьому чаті!
+        welcome_text = """🐷 **TRASH BOT** тепер у цьому чаті!
 
-Привіт, я бот для розваг і трешу! 😈
+Тут кожен може виростити свого хряка і змагатися з чатом.
 
-📜 **Мої команди:**
-
-🎯 **Образливі:**
-/pidor — хто сьогодні підор
-/roast — жорстке приниження
-/insult — образливе слово
-/hardinsult — дуже жорсткі образи
-/slap — дати ляпаса
-
-🔮 **Передбачення:**
-/fortune — передбачення
-/whosgay — хто гей сьогодні
-/rate — оцінка людини
-
-🤯 **Розваги:**
-/fact — випадковий факт
-/choose — обрати когось
-/такні — питання Так/Ні
-
-🐷 **Гра "Вирости Хряка":**
+**З чого почати:**
 /grow — отримати хряка
 /feed — нагодувати (раз на 12 год)
-/my — показати хряка
-/name — змінити ім'я
-/hryaketop — топ хряків
-/achievements — досягнення
-/duel — виклик на дуель (inline)
+/quests — 3 квести на сьогодні, нагорода приходить сама
+/daily — щоденний бонус
+/boss — бити боса разом з іншими чатами
+/duel — дуель хряків
 
-📊 **Статистика:**
-/stats — статистика чату
-/leaderboard — топ за тиждень
-/activity — активність
+🎄 Новорічний івент: /events і /advent
 
-👥 **Чат:**
-/members — показати учасників
-/adduser — додати юзернейма
-/removeuser — видалити юзернейма
-
-🔇 **Мут (адміни):**
-/mute — замути на X хв (/mute 10)
-/unmute — розмутити
-
-😈 **Провина (адміни):**
-/provin — дати провину (/provin 10)
-/unprovin — зняти провину
-
-⚠️ **попередження (адміни):**
-/warn — видати попередження
-/warnings — показати попередження
-
-🚫 **Бан (адміни):**
-/ban — забанити назавжди
-/unban — розбанити
-
-📌 **Інше (адміни):**
-/del — видалити повідомлення
-/pin — закріпити повідомлення
-/spam — спам контроль
-
-⚙️ **Допомога:**
-/help — повна інструкція
-
-**Як використовувати:**
-- Просто напиши команду
-- Або відповідай на повідомлення
-- Або згадай @username
-- Адміни можуть мутити командою /mute
-- Адміни можуть дати провину командою /provin
-
-⚠️ Не сприймай серйозно, це просто розвага!"""
+Усі команди: /help"""
 
         bot.send_message(chat_id, welcome_text, parse_mode="Markdown")
 
@@ -4727,37 +4655,26 @@ def daily_cmd(message):
     user_id = message.from_user.id
 
     try:
-        bonus = get_daily_bonus(user_id, chat_id)
-        now = int(time.time())
-        day = 86400  # 24 години в секундах
-        
-        time_since_last = now - bonus['last_claim'] if bonus['last_claim'] > 0 else day
-        
-        if time_since_last < day:
-            hours_left = int((day - time_since_last) / 3600)
-            minutes_left = int(((day - time_since_last) % 3600) / 60)
-            text = f"⏳ **Ще рано!**\n\nЗалишилось: {hours_left} год {minutes_left} хв"
+        ok, value = _db.claim_daily_bonus(user_id, chat_id)
+        markup = None
+        if advent_active():
+            markup = types.InlineKeyboardMarkup()
+            markup.add(types.InlineKeyboardButton("🎄 Адвент-календар", callback_data=f"advent_{user_id}"))
+        if not ok:
+            left = value
+            text = f"⏳ **Ще рано!**\n\nЗалишилось: {left // 3600} год {(left % 3600) // 60} хв"
         else:
-            # Визначаємо стрік
-            if time_since_last < day * 2:
-                new_streak = bonus['streak'] + 1
-            else:
-                new_streak = 1
-            
+            new_streak = value
             # Нагорода збільшується зі стріком (кап на 50 монет)
-            base_coins = 10
-            base_xp = 5
-            coins = min(50, base_coins + (new_streak * 2))
-            xp = base_xp + (new_streak // 3)
-            
-            add_coins(user_id, chat_id, coins)
+            coins = min(50, 10 + (new_streak * 2))
+            xp = 5 + (new_streak // 3)
+            coins = add_coins(user_id, chat_id, coins)
             add_xp(user_id, chat_id, xp)
-            update_daily_bonus(user_id, chat_id, now, new_streak)
             flake_line = ""
             if christmas_event():
                 add_event_progress(user_id, chat_id, 'christmas', 1)
                 flake_line = "❄️ Сніжинка: +1\n"
-            
+
             text = f"""🎁 **ЩОДЕННИЙ БОНУС!**
 
 💵 Монет: +{coins}
@@ -4765,11 +4682,14 @@ def daily_cmd(message):
 {flake_line}🔥 Стрік: {new_streak} днів поспіль!
 
 Продовжуй заходити щодня для більших нагород!"""
-        
-        bot.reply_to(message, text, parse_mode="Markdown")
+            q_lines = quest_event(user_id, chat_id, 'daily_claim')
+            if q_lines:
+                text += "\n\n" + "\n".join(q_lines)
+
+        bot.reply_to(message, text, parse_mode="Markdown", reply_markup=markup)
     except Exception as e:
         logger.error(f"❌ Помилка /daily: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
+        bot.reply_to(message, "❌ Не вдалося видати бонус, спробуй ще раз.")
 
 
 @bot.message_handler(commands=['balance'])
@@ -4905,225 +4825,10 @@ Decimals: 9
         bot.reply_to(message, f"❌ Помилка: {e}")
 
 
-@bot.message_handler(commands=['resetdb'])
+@bot.message_handler(commands=['resetdb', 'setwipedb'])
 def reset_db_cmd(message):
-    """Скинути базу даних (ТІЛЬКИ для адмінів чату!)"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    # Перевірка чи це адмін чату
-    if not is_group_admin(chat_id, user_id):
-        bot.reply_to(message, "❌ Ця команда тільки для адмінів чату!")
-        return
-
-    try:
-        # Перевірка чи дійсно хоче скинути
-        parts = message.text.split()
-        if len(parts) < 2 or parts[1] != 'CONFIRM':
-            bot.reply_to(message, """⚠️ **УВАГА!**
-
-Це видалить ВСІ дані в цьому чаті:
-- Хряків
-- Монети
-- XP
-- Гільдії
-- Турніри
-- Транзакції
-
-Для підтвердження напишіть:
-`/resetdb CONFIRM`
-
-⚠️ Цю дію неможливо скасувати!""", parse_mode="Markdown")
-            return
-
-        # Скидання БД (тільки якщо CONFIRM)
-        from db import init_db
-        init_db()
-
-        bot.reply_to(message, "✅ Базу даних скинуто! Всі дані видалено.\n\n⚠️ Перезапустіть бота для застосування змін.")
-    except Exception as e:
-        logger.error(f"❌ Помилка /resetdb: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['setwipedb'])
-def set_wipe_db_cmd(message):
-    """Налаштувати автоматичне скидання БД (ТІЛЬКИ для terchizz!)"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    # Перевірка - тільки для terchizz (1044325356)
-    if user_id != 1044325356:
-        bot.reply_to(message, "❌ Ця команда доступна ТІЛЬКИ для @terchizz!")
-        return
-
-    try:
-        parts = message.text.split()
-        
-        if len(parts) < 2:
-            text = """⚙️ <b>НАЛАШТУВАННЯ АВТОМАТИЧНОГО ВАЙПУ БД</b>
-
-Використання:
-/setwipedb &lt;кількість_днів&gt; - встановити інтервал
-/setwipedb status - перевірити статус
-/setwipedb cancel - скасувати автовайп
-/setwipedb now - виконати вайп зараз
-
-Приклади:
-/setwipedb 60 - вайп кожні 60 днів (2 місяці)
-/setwipedb 30 - вайп кожні 30 днів
-/setwipedb 90 - вайп кожні 90 днів (3 місяці)
-
-⚠️ Вайп скидає ВСЮ базу даних!"""
-            bot.reply_to(message, text, parse_mode="HTML")
-            return
-
-        command = parts[1].lower()
-
-        if command == 'status':
-            # Перевіряємо статус
-            from db import get_connection
-            conn = get_connection()
-            if not conn:
-                bot.reply_to(message, "❌ Помилка підключення до БД!")
-                return
-            
-            cursor = conn.cursor()
-            cursor.execute("SELECT key, value FROM bot_settings WHERE key LIKE 'wipe_%'")
-            settings = dict(cursor.fetchall())
-            cursor.close()
-            conn.close()
-
-            if not settings:
-                bot.reply_to(message, "📊 <b>Статус автовайпу:</b>\n\n❌ Автоматичний вайп не налаштовано\n\nВикористовуйте /setwipedb &lt;днів&gt; для налаштування", parse_mode="HTML")
-                return
-
-            wipe_interval = int(settings.get('wipe_interval_days', 0))
-            wipe_enabled = settings.get('wipe_enabled', 'false')
-            last_wipe = int(settings.get('last_wipe_time', 0))
-            next_wipe = last_wipe + (wipe_interval * 86400) if last_wipe else 0
-
-            import time
-            now = int(time.time())
-            
-            text = "📊 <b>Статус автовайпу:</b>\n\n"
-            text += f"✅ Увімкнено: {'<b>Так</b>' if wipe_enabled == 'true' else '<b>Ні</b>'}\n"
-            text += f"📅 Інтервал: <b>{wipe_interval}</b> днів\n"
-            
-            if last_wipe:
-                import datetime
-                last_wipe_date = datetime.datetime.fromtimestamp(last_wipe).strftime('%Y-%m-%d %H:%M:%S')
-                text += f"🕐 Останній вайп: {last_wipe_date}\n"
-                
-                if next_wipe:
-                    next_wipe_date = datetime.datetime.fromtimestamp(next_wipe).strftime('%Y-%m-%d %H:%M:%S')
-                    days_left = (next_wipe - now) // 86400
-                    text += f"⏳ Наступний вайп: {next_wipe_date} (через {days_left} днів)\n"
-            else:
-                text += "🕐 Останній вайп: Ніколи\n"
-
-            text += f"\n💡 Для зміни: /setwipedb &lt;днів&gt;\n💡 Для скасування: /setwipedb cancel"
-            bot.reply_to(message, text, parse_mode="HTML")
-
-        elif command == 'cancel':
-            # Скасовуємо автовайп
-            from db import get_connection
-            conn = get_connection()
-            if not conn:
-                bot.reply_to(message, "❌ Помилка підключення до БД!")
-                return
-            
-            cursor = conn.cursor()
-            cursor.execute("DELETE FROM bot_settings WHERE key LIKE 'wipe_%'")
-            conn.commit()
-            cursor.close()
-            conn.close()
-
-            bot.reply_to(message, "✅ Автоматичний вайп скасовано!")
-
-        elif command == 'now':
-            # Виконуємо вайп зараз
-            bot.reply_to(message, "⚠️ <b>УВАГА!</b>\n\nЦе ВИКОНАЄ вайп БД зараз!\nВсі дані будуть ВИДАЛЕНІ!\n\nДля підтвердження: /setwipedb now CONFIRM", parse_mode="HTML")
-            
-            if len(parts) > 2 and parts[2] == 'CONFIRM':
-                from db import init_db
-                init_db()
-                
-                # Записуємо час вайпу
-                import time
-                conn = get_connection()
-                if conn:
-                    cursor = conn.cursor()
-                    cursor.execute(
-                        "INSERT INTO bot_settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                        ('last_wipe_time', str(int(time.time())))
-                    )
-                    conn.commit()
-                    cursor.close()
-                    conn.close()
-                
-                bot.reply_to(message, "✅ Базу даних <b>ПОВНІСТЮ</b> скинуто! Всі дані видалено.\n\n⚠️ Перезапустіть бота для застосування змін.", parse_mode="HTML")
-
-        else:
-            # Встановлюємо інтервал вайпу
-            try:
-                days = int(command)
-                
-                if days < 1:
-                    bot.reply_to(message, "❌ Інтервал має бути мінімум 1 день!")
-                    return
-                
-                if days > 365:
-                    bot.reply_to(message, "❌ Інтервал має бути максимум 365 днів (1 рік)!")
-                    return
-
-                import time
-                # Зберігаємо налаштування
-                from db import get_connection
-                conn = get_connection()
-                if not conn:
-                    bot.reply_to(message, "❌ Помилка підключення до БД!")
-                    return
-                
-                cursor = conn.cursor()
-                cursor.execute(
-                    "INSERT INTO bot_settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                    ('wipe_enabled', 'true'))
-                cursor.execute(
-                    "INSERT INTO bot_settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                    ('wipe_interval_days', str(days)))
-
-                # Перевіряємо чи є запис про останній вайп
-                cursor.execute('SELECT value FROM bot_settings WHERE key = %s', ('last_wipe_time',))
-                last_wipe = cursor.fetchone()
-
-                if not last_wipe:
-                    cursor.execute(
-                        "INSERT INTO bot_settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                        ('last_wipe_time', str(int(time.time()))))
-                
-                conn.commit()
-                cursor.close()
-                conn.close()
-
-                import datetime
-                next_wipe = int(time.time()) + (days * 86400)
-                next_wipe_date = datetime.datetime.fromtimestamp(next_wipe).strftime('%Y-%m-%d %H:%M:%S')
-
-                bot.reply_to(message,
-                    f"✅ <b>Автовайп налаштовано!</b>\n\n"
-                    f"📅 Інтервал: <b>{days}</b> днів\n"
-                    f"⏳ Наступний вайп: {next_wipe_date}\n\n"
-                    f"💡 Перевірити статус: /setwipedb status\n"
-                    f"💡 Скасувати: /setwipedb cancel",
-                    parse_mode="HTML")
-
-            except ValueError:
-                bot.reply_to(message, "❌ Невірний формат! Використовуйте число днів.\n\nПриклад: /setwipedb 60")
-
-    except Exception as e:
-        logger.error(f"❌ Помилка /setwipedb: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
+    """Колись обіцяли «скинути базу», але насправді нічого не видаляли. Тепер кажемо чесно."""
+    bot.reply_to(message, "ℹ️ Цієї команди більше нема. Вона ніколи нічого не видаляла, лише писала, що видалила.\n\nДані гравців (хряки, монети, XP) зберігаються, автоматичного вайпу нема.")
 
 
 @bot.message_handler(commands=['cleanevents'])
@@ -5571,6 +5276,9 @@ def quiz_callback(call):
 Правильна відповідь: {no_translate(question['options'][question['correct']])}
 
 Натисни /quiz для наступного питання"""
+            q_lines = quest_event(user_id, chat_id, 'quiz_3')
+            if q_lines:
+                text += "\n\n" + "\n".join(q_lines)
         else:
             text = f"""❌ **НЕПРАВИЛЬНО!**
 
@@ -10979,6 +10687,46 @@ def equip_skin_cmd(message):
 # БОС-ДУЕЛІ (PvE)
 # ============================================
 
+BOSS_COOLDOWN = 7200      # 2 години між атаками, один кулдаун на всі чати
+BOSS_MAX_HIT_SHARE = 0.4  # один удар знімає не більше 40% здоров'я боса
+BOSS_NY_FLAKES = 3        # у новорічний івент: кожному учаснику перемоги
+BOSS_NY_FINISHER = 2      # і ще стільки за останній удар
+
+
+def boss_damage(user_id, chat_id, hryak, boss, username=''):
+    """Шкода по босу: 40 × √ваги + рандом, не менше 30, не більше 40% здоров'я боса."""
+    import math
+    base = max(30, int(40 * math.sqrt(max(1, hryak['weight']))))
+    dmg = base + random.randint(-10, 20)
+    skin_bonus = get_skin_bonus(user_id, chat_id, 'weight_bonus')
+    terchizz_bonus = 1.1 if username == 'terchizz' else 1.0
+    dmg = int(dmg * (1 + skin_bonus / 100) * terchizz_bonus)
+    cap = max(1, int(boss.get('max_health', 1000) * BOSS_MAX_HIT_SHARE))
+    return max(1, min(dmg, cap))
+
+
+def boss_player_name(p):
+    """Ім'я хряка учасника (а не голий ID)."""
+    key = f"{p.get('chat_id')}_{p['user_id']}"
+    h = hryaky_data.get(key)
+    if not h:
+        try:
+            h = get_hryak(p['user_id'], p.get('chat_id'))
+        except Exception:
+            h = None
+    return (h or {}).get('name') or (h or {}).get('username') or "Гравець"
+
+
+def boss_chats_line(participants, chat_id):
+    """Рядок про внесок цього чату (без нагороди, просто для інтересу). Назви інших чатів не показуємо."""
+    total = sum((p['damage_dealt'] or 0) for p in participants)
+    mine = sum((p['damage_dealt'] or 0) for p in participants if p.get('chat_id') == chat_id)
+    chats = {p.get('chat_id') for p in participants}
+    if len(chats) < 2 or total <= 0:
+        return ""
+    return f"🏘 Шкода цього чату: {mine}/{total} ({mine * 100 // total}%), чатів у бою: {len(chats)}"
+
+
 @bot.message_handler(commands=['boss'])
 def boss_cmd(message):
     """Бос-дуель"""
@@ -11046,9 +10794,7 @@ def boss_cmd(message):
 
                 participants = get_boss_participants(boss['id'])
                 
-                # Кулдаун збільшується з кожною перемогою
-                base_cooldown = 2
-                current_cooldown = base_cooldown + (boss.get('defeat_count', 0) * 2)
+                current_cooldown = BOSS_COOLDOWN // 3600
 
                 text = f"""🐲 {boss['name']}
 
@@ -11062,7 +10808,10 @@ def boss_cmd(message):
 **Топ гравців:**
 """
                 for i, p in enumerate(participants[:5], 1):
-                    text += f"{i}. ID {p['user_id']} - {p['damage_dealt']} шкоди\n"
+                    text += f"{i}. {boss_player_name(p)} - {p['damage_dealt']} шкоди\n"
+                chats_line = boss_chats_line(participants, chat_id)
+                if chats_line:
+                    text += f"\n{chats_line}\n"
 
                 text += f"""
 **Команди:**
@@ -11071,9 +10820,9 @@ def boss_cmd(message):
 
 **Як це працює:**
 1. Кожен гравець може атакувати боса
-2. Шкода = вага хряка × 2 + рандом
-3. Кулдаун між атаками: {current_cooldown} годин (зростає з перемогами)
-4. Нагороди: 500 монет + 250 XP (розподіл за % урону)
+2. Шкода = 40 × корінь з ваги хряка + рандом (не менше 30, не більше 40% здоров'я боса за удар)
+3. Кулдаун між атаками: {current_cooldown} години (один на всі чати)
+4. Нагороди: 500 монет + 250 XP (розподіл за % урону), кожному в тому чаті, де він бив
 5. Після перемоги бос не з'являється 24 години
 6. Бос стає сильнішим з кожною перемогою!"""
 
@@ -11085,17 +10834,7 @@ def boss_cmd(message):
                     bot.reply_to(message, "🐲 Бос вже переможений!\n\nНаступний з'явиться через 24 години.")
                     return
 
-                # Перевіряємо кулдаун атаки (2 години + 2 години за кожну перемогу боса)
-                base_cooldown = 7200  # 2 години
-                boss_cooldown = base_cooldown + (boss.get('defeat_count', 0) * 7200)  # +2 години за перемогу
-
-                last_attack = get_last_boss_attack_time(user_id, chat_id)
                 now = int(time.time())
-                if last_attack and (now - last_attack) < boss_cooldown:
-                    hours_left = int((boss_cooldown - (now - last_attack)) / 3600)
-                    minutes_left = int(((boss_cooldown - (now - last_attack)) % 3600) / 60)
-                    bot.reply_to(message, f"⏳ Ще рано! Атакувати боса можна раз на {boss_cooldown // 3600} годин.\n\nЗалишилось: {hours_left} год {minutes_left} хв.")
-                    return
 
                 # Перевіряємо чи нещодавно бос був переможений (24 години блок)
                 defeat_time = get_boss_defeat_time()
@@ -11109,65 +10848,50 @@ def boss_cmd(message):
                     bot.reply_to(message, "❌ У тебе немає хряка! Введи /grow")
                     return
 
-                # Перевіряємо чи бос ще має HP
                 if boss['health'] <= 0:
                     bot.reply_to(message, "🐲 Бос вже переможений!\n\nНаступний з'явиться через 24 години.")
                     return
 
-                # Розраховуємо шкоду (вага хряка + рандом)
-                base_damage = hryak['weight'] * 2
-                random_damage = random.randint(-10, 20)
+                # Кулдаун один на гравця в усіх чатах; займається одним запитом (подвійне натискання не пройде)
+                last_attack = get_last_boss_attack_time(user_id, chat_id)
+                if last_attack and (now - last_attack) < BOSS_COOLDOWN:
+                    left = BOSS_COOLDOWN - (now - last_attack)
+                else:
+                    ok, left = _db.claim_cooldown(user_id, 0, 'boss', BOSS_COOLDOWN, now)
+                    if ok:
+                        left = 0
+                if left:
+                    bot.reply_to(message, f"⏳ Ще рано! Атакувати боса можна раз на {BOSS_COOLDOWN // 3600} години (один кулдаун на всі чати).\n\nЗалишилось: {left // 3600} год {(left % 3600) // 60} хв.")
+                    return
 
-                # Бонус від скіну
-                skin_bonus = get_skin_bonus(user_id, chat_id, 'weight_bonus')
+                total_damage = boss_damage(user_id, chat_id, hryak, boss, message.from_user.username or '')
 
-                # Перевіряємо чи це @terchizz - даємо невеликий баф
-                username = message.from_user.username or ''
-                terchizz_bonus = 1.1 if username == 'terchizz' else 1.0  # +10% шкоди для терчіза
-
-                total_damage = max(1, int((base_damage + random_damage) * (1 + skin_bonus / 100) * terchizz_bonus))
-
-                logger.info(f"User {user_id} attacking boss {boss['id']} with {total_damage} damage (hryak weight: {hryak['weight']})")
-                logger.info(f"Boss info: id={boss['id']}, health={boss['health']}, max_health={boss['max_health']}, is_active={boss.get('is_active', True)}")
-
-                # Атакуємо
                 try:
-                    logger.info(f"Calling attack_boss with boss_id={boss['id']}, user_id={user_id}, chat_id={chat_id}, damage={total_damage}")
                     result = attack_boss(boss['id'], user_id, chat_id, total_damage)
-                    logger.info(f"attack_boss returned: {result}")
-
-                    if not result:
-                        logger.error(f"❌ attack_boss повернув None для user {user_id}")
-                        bot.reply_to(message, "❌ Помилка: attack_boss повернув None")
-                        return
-                    
-                    # Перевіряємо чи сталася помилка
-                    if result.get('error'):
-                        logger.error(f"❌ Помилка від attack_boss: {result.get('error')}")
-                        bot.reply_to(message, f"❌ Помилка: {result.get('error')}")
-                        return
-                    
-                    # Перевіряємо чи бос вже був переможений
-                    if result.get('already_defeated'):
-                        bot.reply_to(message, "🐲 Бос вже переможений!\n\nНаступний з'явиться через 24 години.")
-                        return
-                    
-                    # Перевіряємо чи бос був "зламаний" (HP <= 0 але активний)
-                    if result.get('was_bugged'):
-                        bot.reply_to(message, """🐲 **БОСА ПРИМУСОВО ПЕРЕМОЖЕНО!**
-
-Бос мав HP <= 0 але був активний.
-Виправлено! Наступний з'явиться через 24 години.""")
-                        return
-                        
                 except Exception as e:
                     logger.error(f"❌ Exception during attack_boss: {e}", exc_info=True)
-                    bot.reply_to(message, f"❌ Деталі помилки: {str(e)}")
+                    result = None
+                if not result or result.get('error'):
+                    _db.release_cooldown(user_id, 0, 'boss', now)
+                    logger.error(f"❌ attack_boss: {result}")
+                    bot.reply_to(message, "❌ Не вдалося атакувати боса, спробуй ще раз.")
+                    return
+                if result.get('already_defeated'):
+                    _db.release_cooldown(user_id, 0, 'boss', now)
+                    bot.reply_to(message, "🐲 Бос вже переможений!\n\nНаступний з'явиться через 24 години.")
+                    return
+                if result.get('was_bugged'):
+                    _db.release_cooldown(user_id, 0, 'boss', now)
+                    bot.reply_to(message, "🐲 Бос уже без здоров'я. Наступний з'явиться через 24 години.")
                     return
 
-                # Успішна атака
-                if result and not result.get('defeated'):
-                    # Бос ще жив - отримуємо АКТУАЛЬНІ дані з БД
+                # 🎃 Хелловін / 🎄 Новорічний івент: кожна атака боса дає прогрес
+                add_event_progress(user_id, chat_id, 'halloween', 1)
+                add_event_progress(user_id, chat_id, 'christmas', 1)
+                q_lines = quest_event(user_id, chat_id, 'boss_hit')
+                q_text = ("\n\n" + "\n".join(q_lines)) if q_lines else ""
+
+                if not result.get('defeated'):
                     updated_boss = get_active_boss()
                     if updated_boss:
                         remaining = updated_boss['health']
@@ -11175,124 +10899,8 @@ def boss_cmd(message):
                     else:
                         remaining = result.get('remaining_health', boss['health'])
                         max_health = result.get('max_health', boss['max_health'])
-
-                    hp_percent = int((remaining / max_health) * 100)
+                    hp_percent = int((remaining / max_health) * 100) if max_health else 0
                     hp_bar = "🟩" * (hp_percent // 10) + "🟥" * (10 - hp_percent // 10)
-
-                    # Показуємо фактичну шкоду
-                    actual_damage = total_damage if total_damage <= (boss['health'] - remaining) else boss['health'] - remaining
-
-                    bot.reply_to(message, f"""⚔️ **АТАКА!**
-
-Твій хряк {hryak['name']} завдав {actual_damage} шкоди!
-
-🐲 {boss['name']}
-❤️ {remaining}/{max_health} ({hp_percent}%)
-{hp_bar}
-
-Продовжуй атакувати командою /boss attack!""")
-                    return
-
-                if result and result.get('defeated'):
-                    # Бос переможений!
-                    participants = get_boss_participants(boss['id'])
-
-                    # Фіксований пул нагород
-                    TOTAL_COINS_POOL = 500
-                    TOTAL_XP_POOL = 250
-                    
-                    # Рахуємо загальну шкоду
-                    total_damage = sum(p['damage_dealt'] for p in participants)
-                    
-                    logger.info(f"Boss defeated! Total damage: {total_damage}, Participants: {len(participants)}")
-
-                    # Розподіл нагороди за % урону
-                    for p in participants:
-                        # Розраховуємо % урону
-                        damage_share = p['damage_dealt'] / total_damage if total_damage > 0 else 0
-                        
-                        # Розраховуємо нагороди
-                        coins_reward = int(TOTAL_COINS_POOL * damage_share)
-                        xp_reward = int(TOTAL_XP_POOL * damage_share)
-                        
-                        # Баф для @terchizz - +20% монет та XP
-                        if p['user_id'] == 1044325356:  # terchizz user ID
-                            coins_reward = int(coins_reward * 1.2)
-                            xp_reward = int(xp_reward * 1.2)
-                        
-                        # Мінімальна нагорода 1 монета/1 XP якщо участвував
-                        if coins_reward == 0 and p['damage_dealt'] > 0:
-                            coins_reward = 1
-                        if xp_reward == 0 and p['damage_dealt'] > 0:
-                            xp_reward = 1
-                        
-                        logger.info(f"Player {p['user_id']}: damage={p['damage_dealt']} ({damage_share*100:.1f}%), coins={coins_reward}, xp={xp_reward}")
-
-                        if coins_reward > 0:
-                            add_coins(p['user_id'], chat_id, coins_reward)
-                        if xp_reward > 0:
-                            add_xp(p['user_id'], chat_id, xp_reward)
-
-                    # Оголошуємо перемогу
-                    defeated_by = result.get('defeated_by_user_id') if result else None
-                    winner_hryak = get_hryak(defeated_by or user_id, chat_id)
-                    winner_name = winner_hryak['name'] if winner_hryak else "Невідомо"
-
-                    # Знаходимо топ 3 гравців за уроном
-                    sorted_participants = sorted(participants, key=lambda x: x['damage_dealt'], reverse=True)[:3]
-                    top_text = ""
-                    for i, p in enumerate(sorted_participants, 1):
-                        medal = "🥇" if i == 1 else "🥈" if i == 2 else "🥉"
-                        damage_percent = (p['damage_dealt'] / total_damage * 100) if total_damage > 0 else 0
-                        top_text += f"{medal} {i} місце: {damage_percent:.1f}% урону\n"
-
-                    # Спавн нового боса який стає сильнішим!
-                    new_boss_level = boss.get('level', 1) + 1
-                    new_boss_health = boss.get('max_health', 1000) + (new_boss_level * 500)
-                    new_boss_damage = boss.get('damage', 50) + (new_boss_level * 25)
-                    
-                    logger.info(f"🐲 Спавн нового боса: рівень {new_boss_level}, HP {new_boss_health}, шкода {new_boss_damage}")
-                    
-                    # Отримуємо випадкову назву боса з варіативності
-                    boss_variety_name, _ = get_random_boss_variety(new_boss_level)
-                    full_boss_name = f"🐲 {boss_variety_name}"
-
-                    logger.info(f"🐲 Спавн нового боса: рівень {new_boss_level}, HP {new_boss_health}, школа {new_boss_damage}, назва: {full_boss_name}")
-
-                    new_boss_id = spawn_boss(full_boss_name, new_boss_level, new_boss_health, new_boss_damage, 500, 250)
-                    
-                    if new_boss_id:
-                        logger.info(f"✅ Новий бос створений: ID {new_boss_id}")
-
-                    bot.reply_to(message, f"""🎉 БОСА ПЕРЕМОЖЕНО!
-
-{boss['name']} загинув від рук героїв!
-Останній удар: {winner_name}
-
-🏆 Топ гравців за уроном:
-{top_text}
-💰 Загальний пул: {TOTAL_COINS_POOL} монет, {TOTAL_XP_POOL} XP
-📊 Нагороди розподілено за % урону!
-
-🐲 НОВИЙ БОС:
-Рівень: {new_boss_level}
-Здоров'я: {new_boss_health}
-Шкода: {new_boss_damage}
-
-⏰ Наступна атака через 2 години!""")
-                elif result and not result.get('defeated'):
-                    # Бос ще жив - отримуємо АКТУАЛЬНІ дані з БД
-                    updated_boss = get_active_boss()
-                    if updated_boss:
-                        remaining = updated_boss['health']
-                        max_health = updated_boss['max_health']
-                    else:
-                        remaining = result.get('remaining_health', boss['health'])
-                        max_health = result.get('max_health', boss['max_health'])
-
-                    hp_percent = int((remaining / max_health) * 100)
-                    hp_bar = "🟩" * (hp_percent // 10) + "🟥" * (10 - hp_percent // 10)
-
                     bot.reply_to(message, f"""⚔️ АТАКА!
 
 Твій хряк {hryak['name']} завдав {total_damage} шкоди!
@@ -11301,16 +10909,65 @@ def boss_cmd(message):
 ❤️ {remaining}/{max_health} ({hp_percent}%)
 {hp_bar}
 
-⏰ Наступна атака через 2 години!
+⏰ Наступна атака через {BOSS_COOLDOWN // 3600} години.{q_text}""")
+                    return
 
-Продовжуй атакувати командою /boss attack!""")
+                # Бос переможений!
+                participants = get_boss_participants(boss['id'])
+                TOTAL_COINS_POOL = 500
+                TOTAL_XP_POOL = 250
+                total_all = sum(p['damage_dealt'] for p in participants)
+                defeated_by = result.get('defeated_by_user_id') or user_id
+                festive = christmas_event()
+                for p in participants:
+                    share = p['damage_dealt'] / total_all if total_all > 0 else 0
+                    coins_reward = int(TOTAL_COINS_POOL * share)
+                    xp_reward = int(TOTAL_XP_POOL * share)
+                    if p['user_id'] == 1044325356:  # terchizz user ID
+                        coins_reward = int(coins_reward * 1.2)
+                        xp_reward = int(xp_reward * 1.2)
+                    if p['damage_dealt'] > 0:
+                        coins_reward = max(1, coins_reward)
+                        xp_reward = max(1, xp_reward)
+                    p_chat = p.get('chat_id') or chat_id  # нагорода в тому чаті, де гравець бив
+                    if coins_reward > 0:
+                        add_coins(p['user_id'], p_chat, coins_reward)
+                    if xp_reward > 0:
+                        add_xp(p['user_id'], p_chat, xp_reward)
+                    if festive and p['damage_dealt'] > 0:
+                        bonus = BOSS_NY_FLAKES + (BOSS_NY_FINISHER if p['user_id'] == defeated_by else 0)
+                        update_event_progress(p['user_id'], festive['id'], p_chat, bonus)
 
-                    # 🎃 ІВЕНТ: Хелловін - атака боса = прогрес
-                    add_event_progress(user_id, chat_id, 'halloween', 1)
-                    # 🎄 Новорічний івент: атака боса = сніжинка
-                    add_event_progress(user_id, chat_id, 'christmas', 1)
-                else:
-                    bot.reply_to(message, "❌ Помилка атаки! Спробуй ще раз.")
+                winner_hryak = get_hryak(defeated_by, chat_id)
+                winner_name = winner_hryak['name'] if winner_hryak else "Невідомо"
+                top_text = ""
+                for i, p in enumerate(sorted(participants, key=lambda x: x['damage_dealt'], reverse=True)[:3], 1):
+                    medal = "🥇" if i == 1 else "🥈" if i == 2 else "🥉"
+                    pct = (p['damage_dealt'] / total_all * 100) if total_all > 0 else 0
+                    top_text += f"{medal} {boss_player_name(p)}: {pct:.1f}% урону\n"
+                chats_line = boss_chats_line(participants, chat_id)
+
+                new_boss_level = boss.get('level', 1) + 1
+                new_boss_health = boss.get('max_health', 1000) + (new_boss_level * 500)
+                new_boss_damage = boss.get('damage', 50) + (new_boss_level * 25)
+                boss_variety_name, _ = get_random_boss_variety(new_boss_level)
+                spawn_boss(f"🐲 {boss_variety_name}", new_boss_level, new_boss_health, new_boss_damage, 500, 250)
+                flakes_line = (f"\n❄️ Кожен учасник: +{BOSS_NY_FLAKES} сніжинки, останній удар: ще +{BOSS_NY_FINISHER}" if festive else "")
+
+                bot.reply_to(message, f"""🎉 БОСА ПЕРЕМОЖЕНО!
+
+{boss['name']} загинув від рук героїв!
+Останній удар: {winner_name}
+
+🏆 Топ гравців за уроном:
+{top_text}{(chats_line + chr(10)) if chats_line else ''}
+💰 Загальний пул: {TOTAL_COINS_POOL} монет, {TOTAL_XP_POOL} XP
+📊 Нагороди розподілено за % урону, кожному в його чаті!{flakes_line}
+
+🐲 НОВИЙ БОС:
+Рівень: {new_boss_level}
+Здоров'я: {new_boss_health}
+Шкода: {new_boss_damage}{q_text}""")
         else:
             # Показуємо інформацію про боса
             hp_percent = int((boss['health'] / boss['max_health']) * 100)
@@ -11330,9 +10987,9 @@ def boss_cmd(message):
 
 **Як це працює:**
 1. Кожен гравець може атакувати боса
-2. Шкода = вага хряка × 2 + рандом
-3. Кулдаун між атаками: 2 години
-4. Нагороди: 500 монет + 250 XP (розподіл за % урону)
+2. Шкода = 40 × корінь з ваги хряка + рандом (не менше 30, не більше 40% здоров'я боса за удар)
+3. Кулдаун між атаками: 2 години (один на всі чати)
+4. Нагороди: 500 монет + 250 XP (розподіл за % урону), кожному в тому чаті, де він бив
 5. Після перемоги бос не з'являється 24 години"""
 
             bot.reply_to(message, text)
@@ -11477,8 +11134,10 @@ def claim_events_cmd(message):
             bot.reply_to(message, f"❌ Івент ще не завершено! Твій прогрес: {progress['progress']}/{target}")
             return
 
-        # Забираємо нагороду
-        claim_event_reward(user_id, event_id)
+        # Забираємо нагороду (один раз, навіть при подвійному натисканні)
+        if not claim_event_reward(user_id, event_id):
+            bot.reply_to(message, "❌ Ти вже забрав нагороду!")
+            return
         add_coins(user_id, chat_id, event['special_reward_coins'])
         add_xp(user_id, chat_id, event['special_reward_xp'])
 
@@ -11603,6 +11262,7 @@ NY_LADDER = [
     (25, 'item', ('vitamins', 3), '🍎 Вітаміни ×3'),
     (50, 'skin', 'santa_hog', '🎅 скін «Дід Хряк»'),
     (100, 'skin', 'snow_boar', '☃️ скін «Сніговий кабан»'),
+    (150, 'item', ('energy', 5), '⚡ Енергетик ×5'),
 ]
 NY_GIFT_DAYS = {'12-19': '🎁 День святого Миколая!', '12-31': '🎆 Новий рік!'}
 NY_GIFT_FLAKES = 5
@@ -11620,6 +11280,99 @@ def christmas_event():
     return None
 
 
+# ============================================
+# 🎄 АДВЕНТ-КАЛЕНДАР (14 грудня – 14 січня, раз на день за Києвом)
+# ============================================
+ADVENT_BIG_DAYS = {'12-24': '🎄 Святвечір', '12-31': '🎆 Новий рік', '01-06': '⭐ Святвечір перед Різдвом'}
+ADVENT_BIG_FLAKES = 5
+ADVENT_STREAK = 20  # за 20 відкритих віконець — ⚡ Енергетик ×3
+
+
+def advent_season(now=None):
+    """(початок, кінець) сезону адвенту як рядки YYYY-MM-DD або None, якщо не сезон."""
+    now = now or kyiv_now()
+    md = now.strftime('%m-%d')
+    if md >= '12-14':
+        return f"{now.year}-12-14", f"{now.year + 1}-01-14"
+    if md <= '01-14':
+        return f"{now.year - 1}-12-14", f"{now.year}-01-14"
+    return None
+
+
+def advent_active():
+    return advent_season() is not None
+
+
+def advent_open(user_id, chat_id):
+    """Відкриває віконце на сьогодні. Повертає текст."""
+    now = kyiv_now()
+    season = advent_season(now)
+    if not season:
+        return "🎄 Адвент-календар відкритий з 14 грудня по 14 січня."
+    day = now.strftime('%Y-%m-%d')
+    md = now.strftime('%m-%d')
+    already = _db.advent_opened_today(user_id, day)
+    if already:
+        return f"🎄 Сьогоднішнє віконце вже відкрито ({already}).\nНаступне — завтра після опівночі за Києвом."
+    event = christmas_event()
+    if md in ADVENT_BIG_DAYS:
+        kind, label = 'flakes', f"{ADVENT_BIG_DAYS[md]}: +{ADVENT_BIG_FLAKES} ❄️"
+        amount = ADVENT_BIG_FLAKES
+    else:
+        roll = random.random()
+        if roll < 0.6:
+            amount = random.randint(1, 3)
+            kind, label = 'flakes', f"+{amount} ❄️"
+        elif roll < 0.8:
+            kind, label, amount = 'vitamins', "🍎 Вітаміни ×1", 1
+        else:
+            kind, label, amount = 'energy', "⚡ Енергетик ×1", 1
+    if kind == 'flakes' and not event:
+        kind, label, amount = 'coins', "💰 30 монет", 30
+    if not _db.open_advent(user_id, day, chat_id, label):
+        return "🎄 Сьогоднішнє віконце вже відкрито. Наступне — завтра."
+    if kind == 'flakes':
+        update_event_progress(user_id, event['id'], chat_id, amount)
+    elif kind == 'coins':
+        add_coins(user_id, chat_id, amount, apply_skin_bonus=False)
+    else:
+        add_to_inventory(user_id, chat_id, kind, amount)
+    opened = _db.advent_count(user_id, season[0], season[1])
+    text = f"🎄 **Адвент-календар, віконце {opened}**\n\nУсередині: {label}"
+    if opened >= ADVENT_STREAK and _db.open_advent(user_id, f"{season[0]}-bonus20", chat_id, 'bonus20'):
+        add_to_inventory(user_id, chat_id, 'energy', 3)
+        text += f"\n\n🌟 {ADVENT_STREAK} віконець відкрито! Бонус: ⚡ Енергетик ×3"
+    else:
+        text += f"\n\nВідкривай щодня: за {ADVENT_STREAK} віконець буде ⚡ Енергетик ×3. Великі дні: 24.12, 31.12, 06.01."
+    return text
+
+
+@bot.message_handler(commands=['advent'])
+def advent_cmd(message):
+    """🎄 Адвент-календар: одне віконце на день."""
+    try:
+        bot.reply_to(message, advent_open(message.from_user.id, message.chat.id), parse_mode="Markdown")
+    except Exception as e:
+        logger.error(f"❌ /advent: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося відкрити віконце, спробуй ще раз.")
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('advent_'))
+def advent_callback(call):
+    """Кнопка «Адвент-календар» під /daily: відкриває віконце того, хто натиснув."""
+    try:
+        text = advent_open(call.from_user.id, call.message.chat.id)
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id, text, parse_mode="Markdown",
+                         reply_to_message_id=call.message.message_id)
+    except Exception as e:
+        logger.error(f"❌ advent callback: {e}", exc_info=True)
+        try:
+            bot.answer_callback_query(call.id, "❌ Не вдалося, спробуй /advent", show_alert=True)
+        except Exception:
+            pass
+
+
 def ny_ladder_text(user_id, event):
     """Сходинки драбини з позначками для гравця."""
     progress = get_user_event_progress(user_id, event['id'])
@@ -11629,7 +11382,7 @@ def ny_ladder_text(user_id, event):
     for i, (need, _, _, label) in enumerate(NY_LADDER):
         mark = '✅' if i in claimed else ('🎁' if flakes >= need else '🔒')
         lines.append(f"{mark} {need} ❄️ → {label}")
-    lines.append("Сніжинки дають: /feed, /daily, вікторина, атака на боса, подарунки.")
+    lines.append("Сніжинки дають: /feed, /daily, /advent, вікторина, атака на боса, святковий квест, подарунки.")
     lines.append("Скіни 🎅 і ☃️ не продаються, лише за івент.")
     return '\n'.join(lines)
 
@@ -11700,7 +11453,7 @@ def send_ny_card(message, event):
         data = _ny_card_data(user.id, chat, player, event)
         ready = any(s == 'ready' for _, _, s in data['tiers'])
         caption = (f"❄️ Твої сніжинки: {data['flakes']}\n"
-                   "Сніжинки дають: /feed, /daily, вікторина, атака на боса, подарунки.\n"
+                   "Сніжинки дають: /feed, /daily, /advent, вікторина, атака на боса, святковий квест, подарунки.\n"
                    f"Забрати: /eventsclaim {event['id']}")
         markup = None
         if ready:
@@ -11744,20 +11497,26 @@ def ny_gift_job():
     event = christmas_event()
     if not event:
         return
-    if not mark_gift_sent(f"ny-{now.year}-{day}"):
-        return  # уже роздано
+    gift_key = f"ny-{now.year}-{day}"
+    if _db.gift_already_sent(gift_key) or _db.gift_already_sent(f"{gift_key}:done"):
+        return  # уже роздано (старий запис або новий)
+    # Кожному гравцю окремо: позначка й сніжинки разом, тож перезапуск посеред роздачі нічого не губить
     owners = all_hryak_owners()
     users_done = set()
+    given = 0
     chats = set()
     for user_id, chat_id in owners:
         chats.add(chat_id)
         if user_id in users_done:
             continue
         users_done.add(user_id)
-        update_event_progress(user_id, event['id'], chat_id, NY_GIFT_FLAKES)
-    logger.info(f"🎁 Новорічний подарунок: {len(users_done)} гравців, {len(chats)} чатів")
+        if _db.give_gift_flakes(gift_key, user_id, event['id'], chat_id, NY_GIFT_FLAKES):
+            given += 1
+    logger.info(f"🎁 Новорічний подарунок: +{given} гравців, {len(chats)} чатів")
     caption = f"{NY_GIFT_DAYS[day]}\n\nКожен гравець отримав +{NY_GIFT_FLAKES} ❄️ сніжинок у новорічний івент.\nПеревір драбину нагород: /events"
     for chat_id in chats:
+        if not mark_gift_sent(f"{gift_key}:c:{chat_id}"):
+            continue  # листівку в цей чат уже надіслано
         try:
             lang = i18n.get_lang(int(chat_id)) if int(chat_id) > 0 else i18n.DEFAULT_LANG
             text = i18n.translate(caption, lang)
@@ -11766,6 +11525,7 @@ def ny_gift_job():
         except Exception as e:
             logger.warning(f"⚠️ Подарунок у чат {chat_id} не надіслано: {e}")
         time.sleep(2)  # повільно, щоб не впертися в ліміт Telegram
+    mark_gift_sent(f"{gift_key}:done")
 
 
 def end_wars_job():
@@ -11980,25 +11740,18 @@ def spam_handler(message):
     username = f"@{message.from_user.username}" if message.from_user.username else message.from_user.first_name
     add_message(chat_id, user_id, username)
 
-    # Оновлюємо квест chat_active (напиши 50 повідомлень)
-    quests = get_daily_quests(user_id, chat_id)
-    quest_progress = {q['quest_id']: q for q in quests}
-    chat_quest = quest_progress.get('chat_active', {'progress': 0, 'target': 50, 'completed': False, 'claimed': False})
-    
-    # Не оновлюємо якщо вже завершено і забрано
-    if not chat_quest.get('claimed', False):
-        new_chat_progress = min(chat_quest['progress'] + 1, 50)
-        chat_completed = new_chat_progress >= 50
-        update_daily_quest(user_id, chat_id, 'chat_active', new_chat_progress, 50, completed=chat_completed)
+    # Квест «Балакун» (50 повідомлень): нагорода приходить сама, коротким рядком
+    if chat_id < 0:
+        quest_event_notify(message, user_id, chat_id, 'chat_active')
 
 
 logger.info("=" * 50)
 logger.info("🚀 ПОЧАТОК POLLING...")
 logger.info("=" * 50)
 
-# Ініціалізація бази даних і завантаження даних
-init_db()
+# Таблиці вже створено вище (init_db на старті), тут лише додаткові
 ensure_big_update_tables()
+_db.ensure_update2_tables()
 referrals.init_table()
 upgrades.init_table()
 load_from_db(hryaky_data, stats_data, warns_data, spam_data, manual_users)
@@ -12037,7 +11790,7 @@ try:
         types.BotCommand("mystats", "Моя статистика"),
         types.BotCommand("balance", "Баланс монет і XP"),
         types.BotCommand("daily", "Щоденний бонус"),
-        types.BotCommand("quests", "Щоденні квести"),
+        types.BotCommand("quests", "3 квести на сьогодні"),
         types.BotCommand("questclaim", "Забрати нагороду за квест"),
         types.BotCommand("shop", "Магазин"),
         types.BotCommand("buy", "Купити предмет"),
@@ -12055,6 +11808,7 @@ try:
         types.BotCommand("quizstats", "Статистика вікторини"),
         types.BotCommand("boss", "Бос-дуелі"),
         types.BotCommand("events", "Сезонні івенти"),
+        types.BotCommand("advent", "Адвент-календар (грудень–січень)"),
         types.BotCommand("eventjoin", "Приєднатися до івенту"),
         types.BotCommand("eventprogress", "Мій прогрес в івентах"),
         types.BotCommand("eventsclaim", "Забрати нагороду за івент"),
@@ -12078,12 +11832,10 @@ try:
         types.BotCommand("guild_menu", "Меню гільдії"),
         types.BotCommand("createguild", "Створити гільдію"),
         types.BotCommand("guildjoin", "Вступити в гільдію"),
-        types.BotCommand("guildleave", "Вийти з гільдії"),
         types.BotCommand("guildtop", "Топ гільдій"),
         types.BotCommand("contribute", "Внесок у гільдію"),
         types.BotCommand("guild_territories", "Карта територій"),
         types.BotCommand("guild_capture", "Захопити територію"),
-        types.BotCommand("guild_warriors", "Армія гільдії"),
         types.BotCommand("guild_war_declare", "Оголосити війну"),
         types.BotCommand("guild_boss_attack", "Атакувати боса гільдії"),
         types.BotCommand("warriors_menu", "Меню армії"),
@@ -12532,27 +12284,27 @@ def api_feed_hryak():
         if not user_data:
             return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
         user_id = user_data.get('id')
-        chat_id = data.get('chat_id', 0)
-        
+        # Як і решта веб-застосунку: без вибраного чату — хряк веб-застосунку (chat_id -1)
+        chat_id = int((data or {}).get('chat_id') or -1)
+
         if not user_id:
             return jsonify({'success': False, 'message': 'User ID required'}), 400
-        
-        result, error = feed_hryak(user_id, chat_id)
-        
+
+        lang = i18n.get_lang(user_id)
+        _text, error, result, extra = feed_full(user_id, chat_id)
         if error:
-            return jsonify({'success': False, 'message': error}), 400
-        
-        # Add rewards
-        add_coins(user_id, chat_id, 5)
-        add_xp(user_id, chat_id, 2)
-        
+            return jsonify({'success': False, 'message': i18n.translate(error, lang)}), 400
+
+        # Квести, сніжинки й пригоди тепер і з веб-застосунку
+        extra_plain = [i18n.translate(x.replace('**', ''), lang) for x in extra]
         return jsonify({
             'success': True,
             'data': {
                 'old_weight': result['old_weight'],
                 'new_weight': result['new_weight'],
                 'change': result['change'],
-                'feed_count': result['feed_count']
+                'feed_count': result['feed_count'],
+                'extra': extra_plain,
             }
         }), 200
     except Exception as e:
@@ -13780,76 +13532,6 @@ def admin_add_guild_xp(message):
         bot.reply_to(message, f"❌ Помилка: {e}")
 
 
-# ============================================
-# АВТОМАТИЧНИЙ ВАЙП БД
-# ============================================
-
-def check_auto_wipe():
-    """Перевіряє чи потрібно виконати автоматичний вайп БД"""
-    try:
-        from db import get_connection
-        conn = get_connection()
-        if not conn:
-            logger.error("❌ Помилка підключення до БД при перевірці автовайпу")
-            return False
-        
-        cursor = conn.cursor()
-        
-        # Отримуємо налаштування вайпу
-        cursor.execute('SELECT key, value FROM bot_settings WHERE key IN (%s, %s, %s)',
-                      ('wipe_enabled', 'wipe_interval_days', 'last_wipe_time'))
-        settings = dict(cursor.fetchall())
-        cursor.close()
-        conn.close()
-        
-        # Перевіряємо чи увімкнено автовайп
-        if settings.get('wipe_enabled') != 'true':
-            logger.info("✅ Автовайп вимкнено")
-            return False
-        
-        wipe_interval_days = int(settings.get('wipe_interval_days', 0))
-        last_wipe_time = int(settings.get('last_wipe_time', 0))
-        
-        if wipe_interval_days == 0 or last_wipe_time == 0:
-            logger.info("✅ Автовайп не налаштовано (відсутній інтервал або час останнього вайпу)")
-            return False
-        
-        import time
-        now = int(time.time())
-        next_wipe_time = last_wipe_time + (wipe_interval_days * 86400)
-        
-        if now >= next_wipe_time:
-            logger.warning("⚠️ Час автоматичного вайпу БД!")
-            
-            # Виконуємо вайп
-            from db import init_db
-            init_db()
-            
-            # Оновлюємо час останнього вайпу
-            conn = get_connection()
-            if conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "INSERT INTO bot_settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                    ('last_wipe_time', str(now)))
-                conn.commit()
-                cursor.close()
-                conn.close()
-            
-            logger.info("✅ Автоматичний вайп БД виконано!")
-            return True
-        else:
-            import datetime
-            next_wipe_date = datetime.datetime.fromtimestamp(next_wipe_time).strftime('%Y-%m-%d %H:%M:%S')
-            days_left = (next_wipe_time - now) // 86400
-            logger.info(f"✅ До автовайпу залишилось {days_left} днів (наступний: {next_wipe_date})")
-            return False
-            
-    except Exception as e:
-        logger.error(f"❌ Помилка перевірки автовайпу: {e}", exc_info=True)
-        return False
-
-
 # Реєстрація handler'ів (всі залишаються в bot.py)
 logger.info("📦 Handler'и зареєстровано в bot.py")
 
@@ -13878,25 +13560,6 @@ def start_background_jobs():
 # Запускаємо бота з retry logic
 def run_bot_with_retry():
     """Запускає бота з автоматичним перезапуском при помилках"""
-    # Перевіряємо автовайп перед запуском
-    logger.info("🔍 Перевірка автоматичного вайпу БД...")
-    check_auto_wipe()
-    
-    # Запускаємо фоновий потік для періодичної перевірки автовайпу (кожну годину)
-    def auto_wipe_checker():
-        """Фоновий потік для перевірки автовайпу"""
-        while True:
-            time.sleep(3600)  # Перевірка кожну годину
-            try:
-                logger.info("🔄 Фонова перевірка автовайпу БД...")
-                check_auto_wipe()
-            except Exception as e:
-                logger.error(f"❌ Помилка фонової перевірки автовайпу: {e}")
-    
-    wipe_thread = Thread(target=auto_wipe_checker, daemon=True)
-    wipe_thread.start()
-    logger.info("✅ Запущено фоновий потік перевірки автовайпу (кожну годину)")
-    
     # 🐷 Свинячі гіфки: перевірка джерел і щоденна свиня
     pigs.start(bot, _pig_translate)
     Thread(target=visuals.warmup, daemon=True).start()  # 🖼 прогрів картинок + час малювання в лог
@@ -14432,6 +14095,9 @@ def _send_pigs(message, kind):
             return
     if not sent:
         bot.reply_to(message, _PIG_EMPTY)
+        return
+    if message.from_user:
+        quest_event_notify(message, message.from_user.id, message.chat.id, 'pig_open')
 
 
 @bot.message_handler(commands=['pig', 'svynia', 'hryu'])

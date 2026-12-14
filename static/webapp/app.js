@@ -87,9 +87,6 @@ function showAuthPrompt() {
         <div style="font-size:48px;margin-bottom:20px;">🔐</div>
         <h3 style="color:#fff;margin-bottom:10px;">Підключіть Telegram</h3>
         <p style="margin-bottom:20px;">Цей Web App працює тільки через Telegram.<br>Відкрийте бота та натисніть /webapp</p>
-        <div style="background:#1a1a2e;padding:15px;border-radius:10px;margin:15px 0;">
-            <p style="font-size:12px;color:#6c5ce7;">💡 Для тестування без Telegram:<br>Додай ?uid=123456 до URL</p>
-        </div>
     `;
 
     // Hide tabs while showing auth prompt
@@ -608,14 +605,17 @@ async function feedHryak() {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ 
                         user_id: userData.id,
-                        chat_id: userData.chat_id
+                        chat_id: userData.chat_id || -1
                     })
                 });
 
                 const data = await response.json();
 
                 if (data.success) {
-                    tg.showAlert(`Хряк наївся!\nВага: ${data.data.old_weight} → ${data.data.new_weight} кг (${data.data.change >= 0 ? '+' : ''}${data.data.change})`);
+                    const extra = (data.data.extra || []).length ? '\n\n' + data.data.extra.join('\n') : '';
+                    let msg = `Хряк наївся!\nВага: ${data.data.old_weight} → ${data.data.new_weight} кг (${data.data.change >= 0 ? '+' : ''}${data.data.change})` + extra;
+                    if (msg.length > 250) msg = msg.slice(0, 247) + '…';  // Telegram не показує довші вікна
+                    tg.showAlert(msg);
                     loadUserData();
                 } else {
                     tg.showAlert(data.message || 'Помилка годування');
