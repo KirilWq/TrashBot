@@ -820,13 +820,7 @@ def init_db():
         ''')
         logger.info("✅ Таблиця boss_battle_participants створена")
 
-        # Додаємо першого боса
-        now = int(time.time())
-        cursor.execute('''
-            INSERT INTO bosses (name, level, health, max_health, damage, reward_coins, reward_xp, spawn_date)
-            VALUES ('🐲 Древній Дракон', 1, 1000, 1000, 50, 500, 250, %s)
-        ''', (now,))
-        logger.info("✅ Перший бос додано")
+        # Першого боса додаємо нижче, лише якщо активного боса ще немає
 
         # Таблиця сезонних івентів
         cursor.execute('''
@@ -938,14 +932,17 @@ def init_db():
             ''', skin)
         logger.info("✅ Скіни додано в базу")
 
-        # Додаємо першого боса (якщо не існує)
+        # Додаємо першого боса, лише якщо в базі ще немає жодного боса.
+        # Раніше init_db() створював нового боса з повним HP при кожному
+        # запуску бота, і бос «скидався» після кожного рестарту.
         now = int(time.time())
         cursor.execute('''
             INSERT INTO bosses (name, level, health, max_health, damage, reward_coins, reward_xp, spawn_date)
             SELECT '🐲 Древній Дракон', 1, 1000, 1000, 50, 500, 250, %s
-            WHERE NOT EXISTS (SELECT 1 FROM bosses WHERE name = '🐲 Древній Дракон')
+            WHERE NOT EXISTS (SELECT 1 FROM bosses)
         ''', (now,))
-        logger.info("✅ Перший бос додано")
+        if cursor.rowcount:
+            logger.info("✅ Перший бос додано")
 
         # Додаємо предмети в магазин (оновлюємо якщо існують)
         shop_items_data = [
@@ -4065,7 +4062,7 @@ def attack_boss(boss_id, user_id, chat_id, damage):
 
         # Отримуємо поточне здоров'я боса ПЕРЕД будь-яких дій
         logger.info(f"SELECT health, max_health, is_active FROM bosses WHERE id = {boss_id}")
-        cursor.execute('SELECT health, max_health, is_active FROM bosses WHERE id = %s', (boss_id,))
+        cursor.execute('SELECT health, max_health, is_active FROM bosses WHERE id = %s FOR UPDATE', (boss_id,))
         boss_row = cursor.fetchone()
         logger.info(f"Boss row: {boss_row}")
 

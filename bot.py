@@ -11016,6 +11016,16 @@ def boss_cmd(message):
 /boss info - інформація про боса""")
                         return
 
+            # Активного боса немає і 24 години після перемоги минули:
+            # створюємо наступного (раніше це робив лише рестарт бота)
+            next_level = int(last_boss.get('level') or 1) if last_boss else 1
+            next_health = (int(last_boss.get('max_health') or 1000) + next_level * 500) if last_boss else 1000
+            next_damage = (int(last_boss.get('damage') or 50) + next_level * 25) if last_boss else 50
+            variety_name, _ = get_random_boss_variety(next_level)
+            if spawn_boss(f"🐲 {variety_name}", next_level, next_health, next_damage, 500, 250):
+                boss = get_active_boss()
+
+        if not boss:
             bot.reply_to(message, """🐲 **БОС-ДУЕЛІ**
 
 Наразі немає активного боса!
