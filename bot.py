@@ -50,7 +50,7 @@ from db import (
     get_all_skins, get_skin, get_skin_by_name, get_user_skins, get_user_equipped_skin, get_user_inventory,
     buy_skin, equip_skin, has_skin, get_skin_bonus,
     get_active_boss, spawn_boss, attack_boss, get_boss_participants, get_user_boss_stats, get_last_boss_attack_time, save_boss_attack_time, get_last_boss, get_boss_defeat_time, get_random_boss_variety,
-    get_active_events, get_all_events, get_user_event_progress, update_event_progress, claim_event_reward, cleanup_duplicate_events,
+    get_active_events, get_all_events, get_user_event_progress, update_event_progress, claim_event_reward, cleanup_duplicate_events, sync_seasonal_event_dates,
     rename_child, get_child, get_top_children, sacrifice_child, marry_children,
     get_crypto_balance, convert_game_to_crypto, get_conversion_info, CONVERSION_RATE, MIN_CONVERT, MAX_DAILY_WITHDRAW,
     record_crypto_transaction, update_transaction_status, get_user_transactions,
@@ -164,6 +164,9 @@ logger.info("✅ База даних підключена")
 # Очищаємо дублікати івентів
 cleanup_duplicate_events()
 logger.info("✅ Дублікати івентів видалено")
+
+# Ставимо правильні дати сезонних івентів на цей рік
+sync_seasonal_event_dates(force=True)
 
 logger.info("=" * 50)
 logger.info("🚀 ЗАПУСК БОТА...")
