@@ -186,6 +186,15 @@ def escape_markdown(text):
     text = text.replace('!', '\\!')
     return text
 
+
+def escape_md_legacy(text):
+    """Екранує символи звичайного Markdown (parse_mode="Markdown") у тексті від користувача"""
+    if not isinstance(text, str):
+        text = str(text)
+    for ch in ('_', '*', '`', '['):
+        text = text.replace(ch, '\\' + ch)
+    return text
+
 # Ініціалізація бази даних
 init_db()
 logger.info("✅ База даних підключена")
@@ -3713,8 +3722,8 @@ def userinfo_cmd(message):
         text = f"""👤 **ІНФОРМАЦІЯ ПРО КОРИСТУВАЧА**
 
 **ID:** `{user_id}`
-**Юзернейм:** {username if username != 'Немає' else 'Не вказано'}
-**Ім'я:** {first_name}
+**Юзернейм:** {escape_md_legacy(username) if username != 'Немає' else 'Не вказано'}
+**Ім'я:** {escape_md_legacy(first_name)}
 
 **Статистика в чаті:**
 📝 Повідомлень: {count}
@@ -3738,13 +3747,13 @@ def get_id_cmd(message):
     """Отримати ID користувача"""
     try:
         user_id = message.from_user.id
-        username = f"@{message.from_user.username}" if message.from_user.username else message.from_user.first_name
+        username = escape_md_legacy(f"@{message.from_user.username}" if message.from_user.username else message.from_user.first_name)
         
         # Якщо є reply - показуємо ID іншого користувача
         if message.reply_to_message:
             reply_user = message.reply_to_message.from_user
             reply_id = reply_user.id
-            reply_username = f"@{reply_user.username}" if reply_user.username else reply_user.first_name
+            reply_username = escape_md_legacy(f"@{reply_user.username}" if reply_user.username else reply_user.first_name)
             
             text = f"""🆔 ID КОРИСТУВАЧІВ
 
