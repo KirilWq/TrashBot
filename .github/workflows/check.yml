@@ -1,0 +1,21 @@
+name: check
+on:
+  push:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pyflakes
+      - name: Syntax
+        run: python -m py_compile *.py
+      - name: Undefined names
+        run: |
+          python -m pyflakes *.py > pyflakes.txt || true
+          if grep -E "undefined name|undefined local" pyflakes.txt; then exit 1; fi
+      - name: Locales
+        run: python tests/check_locales.py
