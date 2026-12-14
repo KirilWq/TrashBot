@@ -1857,18 +1857,35 @@ def get_quiz_stats(user_id, chat_id):
 # ФУНКЦІЇ ДЛЯ ЩОДЕННИХ КВЕСТІВ
 # ============================================
 
+def _quest_today():
+    """Сьогоднішня дата за Києвом: щоденні квести оновлюються опівночі за київським часом."""
+    import datetime as _dt
+    try:
+        from zoneinfo import ZoneInfo
+        return _dt.datetime.now(ZoneInfo('Europe/Kiev')).date()
+    except Exception:
+        return (_dt.datetime.utcnow() + _dt.timedelta(hours=2)).date()
+
+
 def get_daily_quests(user_id, chat_id):
-    """Отримує всі квести користувача"""
+    """Отримує сьогоднішні квести користувача.
+
+    Записи з минулих днів не повертаються, тож кожного дня квести починаються з нуля
+    і нагороду знову можна забрати.
+    """
     conn = get_connection()
     if not conn:
         return []
 
     cursor = conn.cursor()
     try:
+        today = _quest_today()
         cursor.execute('SELECT quest_id, progress, target, completed, claimed, reset_date FROM daily_quests WHERE user_id = %s AND chat_id = %s', (user_id, chat_id))
         rows = cursor.fetchall()
         quests = []
         for row in rows:
+            if row[5] is None or str(row[5]) != today.isoformat():
+                continue  # квест з минулого дня, сьогодні він новий
             quests.append({
                 'quest_id': row[0],
                 'progress': int(row[1]),
@@ -1893,7 +1910,9 @@ def update_daily_quest(user_id, chat_id, quest_id, progress, target, completed=F
 
     cursor = conn.cursor()
     try:
-        today = time.strftime('%Y-%m-%d')
+        today = _quest_today()
+        # Забрана сьогодні нагорода лишається забраною: раніше кожне нове оновлення
+        # прогресу скидало claimed, і ту саму нагороду можна було забирати знову й знову.
         cursor.execute('''
             INSERT INTO daily_quests (user_id, chat_id, quest_id, progress, target, completed, claimed, reset_date)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
@@ -1901,13 +1920,44 @@ def update_daily_quest(user_id, chat_id, quest_id, progress, target, completed=F
                 progress = EXCLUDED.progress,
                 target = EXCLUDED.target,
                 completed = EXCLUDED.completed,
-                claimed = EXCLUDED.claimed,
+                claimed = CASE WHEN daily_quests.reset_date = EXCLUDED.reset_date
+                               THEN (daily_quests.claimed OR EXCLUDED.claimed)
+                               ELSE EXCLUDED.claimed END,
                 reset_date = EXCLUDED.reset_date
         ''', (user_id, chat_id, quest_id, progress, target, completed, claimed, today))
         conn.commit()
     except Exception as e:
         logger.error(f"❌ Помилка оновлення квесту: {e}")
         conn.rollback()
+    finally:
+        cursor.close()
+        conn.close()
+
+def claim_daily_quest(user_id, chat_id, quest_id):
+    """Позначає нагороду за сьогоднішній квест забраною.
+
+    Повертає True лише тому виклику, який справді забрав нагороду: два швидкі
+    /questclaim поспіль не дадуть нагороду двічі.
+    """
+    conn = get_connection()
+    if not conn:
+        return False
+
+    cursor = conn.cursor()
+    try:
+        cursor.execute('''
+            UPDATE daily_quests SET claimed = TRUE
+            WHERE user_id = %s AND chat_id = %s AND quest_id = %s
+              AND completed AND NOT claimed AND reset_date = %s
+            RETURNING quest_id
+        ''', (user_id, chat_id, quest_id, _quest_today()))
+        ok = cursor.fetchone() is not None
+        conn.commit()
+        return ok
+    except Exception as e:
+        logger.error(f"❌ Помилка отримання нагороди за квест: {e}")
+        conn.rollback()
+        return False
     finally:
         cursor.close()
         conn.close()

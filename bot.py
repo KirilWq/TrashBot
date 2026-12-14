@@ -30,7 +30,7 @@ from db import (
     init_db, load_from_db, save_hryak_to_db, save_stats_record, save_warns_record,
     save_spam_record, save_manual_users_to_db, get_hryak_from_db,
     get_user_currency, update_user_currency, add_coins, add_xp,
-    get_daily_quests, update_daily_quest, reset_daily_quests,
+    get_daily_quests, update_daily_quest, reset_daily_quests, claim_daily_quest,
     get_lottery, update_lottery,
     get_connection, donate_coins_to_chest, update_child_genes,
     get_team_duel, create_team_duel, update_team_duel_status,
@@ -202,6 +202,7 @@ bot = telebot.TeleBot(BOT_TOKEN, threaded=True, exception_handler=_KeepPollingEx
 
 # 🌐 Локалізація (uk / en / ru)
 import i18n
+import feed_reminders
 from i18n import no_translate
 i18n.install(bot)
 
@@ -268,13 +269,16 @@ DEFAULT_USERS = []
 
 # Щоденні квести (ключі збігаються з тими, що оновлюються в коді)
 DAILY_QUESTS = {
-    'feed_3_times': {'name': '🍽️ Годувальник', 'desc': 'Нагодуй хряка 3 рази', 'target': 3, 'reward_coins': 50, 'reward_xp': 20},
+    'feed_3_times': {'name': '🍽️ Годувальник', 'desc': 'Нагодуй хряка 2 рази за день', 'target': 2, 'reward_coins': 50, 'reward_xp': 20},
     'win_2_duels': {'name': '⚔️ Дуелянт', 'desc': 'Виграй 2 дуелі', 'target': 2, 'reward_coins': 100, 'reward_xp': 40},
     'lose_10kg': {'name': '🥗 Схуднення', 'desc': 'Хряк скине 10 кг або більше за одне годування', 'target': 1, 'reward_coins': 50, 'reward_xp': 20},
     'gain_20kg': {'name': '💪 Набір маси', 'desc': 'Хряк набере 20 кг за одне годування', 'target': 1, 'reward_coins': 75, 'reward_xp': 30},
     'chat_active': {'name': '💬 Балакун', 'desc': 'Напиши 50 повідомлень у чаті', 'target': 50, 'reward_coins': 75, 'reward_xp': 30},
     'feed_friends': {'name': '🤝 Дружній', 'desc': 'Нагодуй хряка, коли в чаті 3+ гравців з хряками', 'target': 1, 'reward_coins': 50, 'reward_xp': 20},
 }
+
+# Годувати можна раз на 12 годин, тож за день це щонайбільше 2 рази
+FEED_QUEST_TARGET = DAILY_QUESTS['feed_3_times']['target']
 
 # Замучені користувачі (реальний мут): {chat_id: {user_id: expire_time}}
 muted_users = {}
@@ -701,9 +705,9 @@ def feed_hryak(user_id, chat_id):
 
     # Перевіряємо чи пройшло 12 годин (або це перше годування)
     if hryak['last_feed'] > 0 and now - hryak['last_feed'] < 43200:  # 12 годин = 43200 секунд
-        hours_left = int((43200 - (now - hryak['last_feed'])) / 3600)
-        logger.info(f"⏳ Ще рано для {key}, залишилось {hours_left} год")
-        return None, f"Ще рано! Годувати можна раз на 12 годин. Залишилось {hours_left} год."
+        left = feed_reminders.time_left_text(43200 - (now - hryak['last_feed']))
+        logger.info(f"⏳ Ще рано для {key}, залишилось {left}")
+        return None, f"Ще рано! Годувати можна раз на 12 годин. Залишилось {left}."
 
     # Годуємо — блокуємо для thread safety
     with hryak_lock:
@@ -855,8 +859,13 @@ def feed_hryak_cmd(message):
         result, error = feed_hryak(user_id, chat_id)
 
         if error:
-            logger.warning(f"❌ /feed помилка: {error}")
-            bot.reply_to(message, f"❌ {error}")
+            if error.startswith("Ще рано!"):
+                # Не помилка, а звичайний кулдаун: пропонуємо нагадати
+                logger.info(f"⏳ /feed кулдаун: {error}")
+                bot.reply_to(message, f"⏳ {error}", reply_markup=feed_reminders.markup())
+            else:
+                logger.warning(f"❌ /feed помилка: {error}")
+                bot.reply_to(message, f"❌ {error}")
             return
 
         logger.info(f"✅ Результат годування: {result}")
@@ -927,10 +936,10 @@ def feed_hryak_cmd(message):
         quest_progress = {q['quest_id']: q for q in quests}
         
         # Квест: нагодуй 3 рази
-        feed_quest = quest_progress.get('feed_3_times', {'progress': 0, 'target': 3})
-        new_feed_progress = min(feed_quest['progress'] + 1, feed_quest['target'])
-        feed_completed = new_feed_progress >= feed_quest['target']
-        update_daily_quest(user_id, chat_id, 'feed_3_times', new_feed_progress, 3, completed=feed_completed)
+        feed_quest = quest_progress.get('feed_3_times', {'progress': 0, 'target': FEED_QUEST_TARGET})
+        new_feed_progress = min(feed_quest['progress'] + 1, FEED_QUEST_TARGET)
+        feed_completed = new_feed_progress >= FEED_QUEST_TARGET
+        update_daily_quest(user_id, chat_id, 'feed_3_times', new_feed_progress, FEED_QUEST_TARGET, completed=feed_completed)
         
         # Квест: набір 20 кг
         if actual_change == 20:
@@ -1514,6 +1523,7 @@ def quests_cmd(message):
             text += f"  _Нагорода: {quest_info['reward_coins']} монет, {quest_info['reward_xp']} XP_\n"
             text += f"  {status}\n\n"
 
+        text += "🔄 Квести оновлюються щодня опівночі за Києвом.\n"
         text += "\n_Використовуй:_ `/questclaim <quest_id>` - забрати нагороду\n\n"
         text += "**Доступні квести:**\n"
         text += "• `feed_3_times` - Годувальник\n"
@@ -1559,13 +1569,13 @@ def questclaim_cmd(message):
             bot.reply_to(message, f"❌ Квест не виконано! Прогрес: {progress_data['progress']}/{DAILY_QUESTS[quest_id]['target']}")
             return
         
-        # Видаємо нагороду
+        # Спочатку позначаємо як забране (атомарно), потім видаємо нагороду
         quest_info = DAILY_QUESTS[quest_id]
+        if not claim_daily_quest(user_id, chat_id, quest_id):
+            bot.reply_to(message, "❌ Нагороду вже забрано!")
+            return
         add_coins(user_id, chat_id, quest_info['reward_coins'])
         add_xp(user_id, chat_id, quest_info['reward_xp'])
-        
-        # Позначаємо як забране
-        update_daily_quest(user_id, chat_id, quest_id, progress_data['progress'], quest_info['target'], completed=True, claimed=True)
         
         text = f"""🎉 **НАГОРОДА ОТРИМАНА!**
 
@@ -2111,6 +2121,32 @@ def language_cmd(message):
                  reply_markup=i18n.language_keyboard(lang))
 
 
+@bot.callback_query_handler(func=lambda call: call.data == feed_reminders.CALLBACK_DATA)
+def feed_remind_callback(call):
+    """🔔 Кнопка «Нагадати, коли можна годувати»"""
+    chat_id = call.message.chat.id
+    user_id = call.from_user.id
+    try:
+        hryak = get_hryak(user_id, chat_id)
+        if not hryak:
+            bot.answer_callback_query(call.id, "❌ У тебе ще немає хряка! Введи /grow щоб отримати.", show_alert=True)
+            return
+        left = 43200 - (time.time() - (hryak.get('last_feed') or 0))
+        if not hryak.get('last_feed') or left <= 0:
+            bot.answer_callback_query(call.id, "🍽️ Хряка вже можна годувати! Пиши /feed", show_alert=True)
+            return
+        name = call.from_user.first_name or (f"@{call.from_user.username}" if call.from_user.username else "Гравець")
+        if feed_reminders.set_reminder(chat_id, user_id, hryak['last_feed'] + 43200, name) is None:
+            bot.answer_callback_query(call.id, "❌ Не вдалося зберегти нагадування, спробуй пізніше.", show_alert=True)
+            return
+        left_text = feed_reminders.time_left_text(left)
+        bot.answer_callback_query(call.id, f"🔔 Нагадаю тут, коли можна буде годувати (через {left_text})", show_alert=True)
+        logger.info(f"🔔 Нагадування встановлено: {chat_id}_{user_id} через {left_text}")
+    except Exception as e:
+        logger.error(f"❌ Помилка нагадування про годування: {e}", exc_info=True)
+        bot.answer_callback_query(call.id, "❌ Не вдалося зберегти нагадування, спробуй пізніше.", show_alert=True)
+
+
 @bot.callback_query_handler(func=lambda call: call.data == 'langmenu')
 def language_menu_callback(call):
     """Кнопка мови в меню"""
@@ -2213,6 +2249,7 @@ def menu_callback(call):
     chat_id = call.message.chat.id
     user_id = call.from_user.id
     command = call.data.split('_')[1]
+    menu_markup = None  # кнопки під відповіддю (напр. нагадування про годування)
     
     # Відповідаємо на callback
     bot.answer_callback_query(call.id)
@@ -2274,10 +2311,10 @@ def menu_callback(call):
                     # Update quests
                     quests = get_daily_quests(user_id, chat_id)
                     quest_progress = {q['quest_id']: q for q in quests}
-                    feed_quest = quest_progress.get('feed_3_times', {'progress': 0, 'target': 3})
-                    new_feed_progress = min(feed_quest['progress'] + 1, 3)
-                    feed_completed = new_feed_progress >= 3
-                    update_daily_quest(user_id, chat_id, 'feed_3_times', new_feed_progress, 3, completed=feed_completed)
+                    feed_quest = quest_progress.get('feed_3_times', {'progress': 0, 'target': FEED_QUEST_TARGET})
+                    new_feed_progress = min(feed_quest['progress'] + 1, FEED_QUEST_TARGET)
+                    feed_completed = new_feed_progress >= FEED_QUEST_TARGET
+                    update_daily_quest(user_id, chat_id, 'feed_3_times', new_feed_progress, FEED_QUEST_TARGET, completed=feed_completed)
                 else:
                     text = "❌ Помилка годування!"
             else:
@@ -2318,10 +2355,10 @@ def menu_callback(call):
                         # Update quests
                         quests = get_daily_quests(user_id, chat_id)
                         quest_progress = {q['quest_id']: q for q in quests}
-                        feed_quest = quest_progress.get('feed_3_times', {'progress': 0, 'target': 3})
-                        new_feed_progress = min(feed_quest['progress'] + 1, 3)
-                        feed_completed = new_feed_progress >= 3
-                        update_daily_quest(user_id, chat_id, 'feed_3_times', new_feed_progress, 3, completed=feed_completed)
+                        feed_quest = quest_progress.get('feed_3_times', {'progress': 0, 'target': FEED_QUEST_TARGET})
+                        new_feed_progress = min(feed_quest['progress'] + 1, FEED_QUEST_TARGET)
+                        feed_completed = new_feed_progress >= FEED_QUEST_TARGET
+                        update_daily_quest(user_id, chat_id, 'feed_3_times', new_feed_progress, FEED_QUEST_TARGET, completed=feed_completed)
                     else:
                         text = "❌ Помилка годування!"
                 else:
@@ -2329,7 +2366,8 @@ def menu_callback(call):
                     minutes = int((time_left % 3600) / 60)
                     # Екрануємо спеціальні символи в імені хряка
                     hryak_name = escape_markdown(hryak['name'])
-                    text = f"⏳ **Ще рано!**\n\nЗалишилось: {hours} год {minutes} хв\n\n🐷 {hryak_name}"
+                    text = f"⏳ **Ще рано!**\n\nЗалишилось: {feed_reminders.time_left_text(time_left)}\n\n🐷 {hryak_name}"
+                    menu_markup = feed_reminders.markup()
 
     elif command == 'my':
         hryak = get_hryak(user_id, chat_id)
@@ -2558,7 +2596,10 @@ def menu_callback(call):
         text = "❌ Невідома команда"
 
     # Відправляємо повідомлення
-    bot.send_message(chat_id, text, parse_mode="Markdown")
+    if menu_markup is not None:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=menu_markup)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown")
 
 
 def is_chat_admin(chat_id, user_id):
@@ -13140,6 +13181,9 @@ def run_bot_with_retry():
     # 🐷 Свинячі гіфки: перевірка джерел і щоденна свиня
     pigs.start(bot, _pig_translate)
 
+    # 🔔 Нагадування про годування хряка
+    feed_reminders.start(bot, get_hryak, _set_thread_lang)
+
     attempt = 0
     while True:
         attempt += 1
@@ -13723,6 +13767,14 @@ def pigtime_cmd(message):
     when = "Перша свиня прийде сьогодні." if first_today else "Перша свиня прийде завтра."
     tz_note = '' if tz == pigs.DEFAULT_TZ else f" ({tz})"
     bot.reply_to(message, f"✅ Готово! Щодня о {no_translate(send_time)}{no_translate(tz_note)} тут буде свиня. {when}")
+
+
+def _set_thread_lang(user_id):
+    """Мова фонових повідомлень (нагадувань) — мова гравця, якому пишемо."""
+    try:
+        i18n._ctx.lang = i18n.get_lang(int(user_id))
+    except Exception:
+        i18n._ctx.lang = None
 
 
 def _pig_translate(text, chat_id):
