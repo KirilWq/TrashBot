@@ -3171,6 +3171,9 @@ def help_cmd(message):
 🐲 Боси:
 /boss /boss attack /boss info
 
+🐽 Свині:
+/pig /piglet /svinki /pigtime
+
 ⚙️ Інше:
 /start /menu /help
 
@@ -11337,6 +11340,8 @@ try:
         types.BotCommand("fortune", "Передбачення"),
         types.BotCommand("whosgay", "Хто гей сьогодні"),
         types.BotCommand("fact", "Випадковий факт"),
+        types.BotCommand("pig", "Випадкова гіфка зі свинею"),
+        types.BotCommand("pigtime", "Щоденна свиня в обраний час"),
         types.BotCommand("choose", "Обрати когось"),
         types.BotCommand("random", "Випадковий учасник"),
         types.BotCommand("kickme", "Вигнати себе"),
@@ -13117,6 +13122,9 @@ def run_bot_with_retry():
     wipe_thread.start()
     logger.info("✅ Запущено фоновий потік перевірки автовайпу (кожну годину)")
     
+    # 🐷 Свинячі гіфки: перевірка джерел і щоденна свиня
+    pigs.start(bot, _pig_translate)
+
     attempt = 0
     while True:
         attempt += 1
@@ -13594,6 +13602,120 @@ def query_duel(inline_query):
             reply_markup=markup
         )
     ])
+
+
+# ============================================
+# 🐷 СВИНЯЧІ ГІФКИ: /pig /piglet /svinki /pigtime
+# ============================================
+import re
+import pigs
+
+_PIG_EMPTY = "🐷 Свині ще збираються, спробуй за хвилинку."
+
+
+def _pig_count(message):
+    parts = (message.text or '').split()
+    if len(parts) > 1 and parts[1].isdigit():
+        return max(1, min(5, int(parts[1])))
+    return 1
+
+
+def _send_pigs(message, kind):
+    if pigs.too_fast(message.chat.id):
+        return
+    sent = 0
+    for _ in range(_pig_count(message)):
+        try:
+            if pigs.send_random(bot, message.chat.id, kind):
+                sent += 1
+        except Exception as e:
+            logger.warning(f"⚠️ /pig у {message.chat.id}: {str(e)[:150]}")
+            return
+    if not sent:
+        bot.reply_to(message, _PIG_EMPTY)
+
+
+@bot.message_handler(commands=['pig', 'svynia', 'hryu'])
+def pig_cmd(message):
+    """Випадкова гіфка зі свинею. /pig 3 надішле три."""
+    _send_pigs(message, 'any')
+
+
+@bot.message_handler(commands=['piglet', 'porosia'])
+def piglet_cmd(message):
+    """Милі поросята."""
+    _send_pigs(message, 'cute')
+
+
+@bot.message_handler(commands=['svinki'])
+def svinki_cmd(message):
+    """Гіфка з каналів свинок."""
+    _send_pigs(message, 'channel')
+
+
+_PIGTIME_HELP = (
+    "🐷 Щоденна свиня\n\n"
+    "/pigtime 09:00 — щодня о 09:00 (за Києвом) бот кине гіфку зі свинею в цей чат\n"
+    "/pigtime off — вимкнути\n"
+    "/pigtime — показати, що зараз налаштовано\n\n"
+    "Інші свинячі команди: /pig (можна /pig 3), /piglet, /svinki"
+)
+
+_TIME_RE = re.compile(r'^(\d{1,2})(?:[:.\-](\d{2}))?$')
+
+
+@bot.message_handler(commands=['pigtime', 'pigdaily'])
+def pigtime_cmd(message):
+    chat_id = message.chat.id
+    args = (message.text or '').split()[1:]
+
+    if not args:
+        sched = pigs.get_schedule(chat_id)
+        if sched and sched['enabled']:
+            tz = '' if sched['tz'] == pigs.DEFAULT_TZ else f" ({sched['tz']})"
+            text = f"🐷 Щоденна свиня в цьому чаті: о {no_translate(sched['time'])}{no_translate(tz)}.\n\n" + _PIGTIME_HELP
+        else:
+            text = "🐷 Щоденна свиня зараз вимкнена.\n\n" + _PIGTIME_HELP
+        bot.reply_to(message, text)
+        return
+
+    if message.chat.type != 'private' and not is_group_admin(chat_id, message.from_user.id):
+        bot.reply_to(message, "🚫 У групі час щоденної свині можуть змінювати тільки адміни чату.")
+        return
+
+    if args[0].lower() in ('off', 'stop', 'вимк', 'стоп', 'выкл', '0ff'):
+        pigs.disable_schedule(chat_id)
+        bot.reply_to(message, "🐷 Щоденну свиню вимкнено. Увімкнути знову: /pigtime 09:00")
+        return
+
+    m = _TIME_RE.match(args[0])
+    if not m or int(m.group(1)) > 23 or int(m.group(2) or 0) > 59:
+        bot.reply_to(message, "❌ Не розумію час. Напиши так: /pigtime 09:00")
+        return
+    send_time = f"{int(m.group(1)):02d}:{int(m.group(2) or 0):02d}"
+
+    tz = pigs.DEFAULT_TZ
+    if len(args) > 1:
+        if not pigs.valid_tz(args[1]):
+            bot.reply_to(message, "❌ Не знаю такого часового поясу. Приклад: /pigtime 09:00 Europe/Warsaw")
+            return
+        tz = args[1]
+
+    first_today = pigs.set_schedule(chat_id, send_time, tz, message.from_user.id)
+    if first_today is None:
+        bot.reply_to(message, "❌ Не вдалося зберегти, база даних недоступна. Спробуй пізніше.")
+        return
+    when = "Перша свиня прийде сьогодні." if first_today else "Перша свиня прийде завтра."
+    tz_note = '' if tz == pigs.DEFAULT_TZ else f" ({tz})"
+    bot.reply_to(message, f"✅ Готово! Щодня о {no_translate(send_time)}{no_translate(tz_note)} тут буде свиня. {when}")
+
+
+def _pig_translate(text, chat_id):
+    try:
+        lang = i18n.get_lang(int(chat_id)) if int(chat_id) > 0 else i18n.DEFAULT_LANG
+    except Exception:
+        lang = i18n.DEFAULT_LANG
+    return i18n.translate(text, lang)
 
 
 # ============================================
