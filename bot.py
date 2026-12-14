@@ -27,7 +27,7 @@ def get_quiz_question(question_id):
             return questions[question_id - offset]
     return None
 from db import (
-    init_db, load_from_db, save_hryak_to_db, save_stats_record, save_warns_record,
+    init_db, load_from_db, list_hryaky, spend_coins, save_hryak_to_db, save_stats_record, save_warns_record,
     save_spam_record, save_manual_users_to_db, get_hryak_from_db,
     get_user_currency, update_user_currency, add_coins, add_xp,
     get_daily_quests, update_daily_quest, reset_daily_quests, claim_daily_quest,
@@ -568,17 +568,18 @@ def calculate_duel_result(hryak1, hryak2, user1_id=None, user2_id=None, chat_id=
 # ============================================
 # ХРЯКИ (ТІЛЬКИ БД, JSON файли видалено)
 # ============================================
+EVENT_ONLY_RARITY = 'event'  # скіни за івент, у продаж не йдуть
 hryaky_data = {}  # Порожній словник — дані завантажуються з БД при старті
 
-def save_hryaky():
-    """Зберігає всі зміни хряків в БД"""
-    with hryak_lock:
-        try:
-            for key, hryak in hryaky_data.items():
-                save_hryak_to_db(key, hryak)
-            logger.debug(f"💾 Збережено {len(hryaky_data)} хряків в БД")
-        except Exception as e:
-            logger.error(f"❌ Помилка збереження: {e}")
+def save_hryak(hryak):
+    """Зберігає в БД лише цього хряка (а не всіх зі старого кешу)."""
+    key = f"{hryak['chat_id']}_{hryak['user_id']}"
+    try:
+        with hryak_lock:
+            hryaky_data[key] = hryak
+        save_hryak_to_db(key, hryak)
+    except Exception as e:
+        logger.error(f"❌ Помилка збереження хряка {key}: {e}")
 
 def get_hryak(user_id, chat_id):
     """Отримує хряка користувача"""
@@ -750,9 +751,8 @@ def feed_hryak(user_id, chat_id):
         # Зберігаємо в кеш
         hryaky_data[key] = hryak
 
-    save_hryaky()
+    save_hryak(hryak)
 
-    logger.info(f"✅ save_hryaky() викликано для {key}")
 
     result = {
         'old_weight': old_weight,
@@ -926,7 +926,7 @@ def feed_hryak_cmd(message):
             unlocked.append('nova_nadiya')
 
         if unlocked:
-            save_hryaky()
+            save_hryak(hryak)
             text += "\n\n🏆 **Отримано досягнення:**\n"
             for ach in unlocked:
                 text += f"• {ACHIEVEMENTS[ach]['name']}\n"
@@ -1050,7 +1050,7 @@ def name_hryak(message):
         
         new_name = parts[1][:64]  # Макс 64 символи
         hryak['name'] = new_name
-        save_hryaky()
+        save_hryak(hryak)
         
         bot.reply_to(message, f"✅ Хряка перейменовано на **{new_name}**", parse_mode="Markdown")
         logger.info(f"✅ /name успішно: {new_name}")
@@ -1395,7 +1395,7 @@ def duel_accept_callback(call):
         loser_hryak['weight'] = max(1, loser_hryak['weight'] - loss)
         winner_hryak['weight'] += gain
 
-        save_hryaky()
+        save_hryak(winner_hryak); save_hryak(loser_hryak)
 
         result_text = f"""
 🥊 **РЕЗУЛЬТАТИ ДУЕЛІ!** {knockout_text}
@@ -1699,7 +1699,7 @@ def roulette_cmd(message):
             increment_user_stat(user_id, chat_id, 'casino_losses')
             update_casino_quest(user_id, chat_id, False)
 
-        save_hryaky()
+        save_hryak(hryak)
 
         text = f"""🎰 РУЛЕТКА
 
@@ -1780,7 +1780,7 @@ def lottery_cmd(message):
         
         # Оновлюємо лотерею
         update_lottery(chat_id, lottery['jackpot'], int(time.time()), lottery['participants'])
-        save_hryaky()
+        save_hryak(hryak)
         
         win_texts = {
             'nothing': "❌ Нічого",
@@ -3968,8 +3968,10 @@ def buy_cmd(message):
             if currency['coins'] < item['price']:
                 bot.reply_to(message, f"❌ Недостатньо монет! Потрібно {item['price']}")
                 return
-            # При покупці бонуси не застосовуються
-            add_coins(user_id, chat_id, -item['price'], apply_skin_bonus=False)
+            # Атомарне списання (подвійне натискання не купує двічі)
+            if spend_coins(user_id, chat_id, item['price']) is None:
+                bot.reply_to(message, f"❌ Недостатньо монет! Потрібно {item['price']}")
+                return
         elif item['price_currency'] == 'xp':
             if currency['xp'] < item['price']:
                 bot.reply_to(message, f"❌ Недостатньо XP! Потрібно {item['price']}")
@@ -10441,6 +10443,10 @@ def buy_skin_cmd(message):
         if not skin:
             bot.reply_to(message, "❌ Скін не знайдено!")
             return
+
+        if skin.get('rarity') == EVENT_ONLY_RARITY:
+            bot.reply_to(message, "🎄 Цей скін не продається: його можна отримати лише за новорічний івент (/events).")
+            return
         
         # Перевіряємо чи вже має
         if has_skin(user_id, chat_id, skin['id']):
@@ -10453,9 +10459,11 @@ def buy_skin_cmd(message):
             bot.reply_to(message, f"❌ Недостатньо монет! Потрібно {skin['price']}")
             return
         
-        # Купуємо
+        # Купуємо (атомарне списання)
+        if spend_coins(user_id, chat_id, skin['price']) is None:
+            bot.reply_to(message, f"❌ Недостатньо монет! Потрібно {skin['price']}")
+            return
         if buy_skin(user_id, chat_id, skin['id']):
-            update_user_currency(user_id, chat_id, coins=currency['coins'] - skin['price'])
             bot.reply_to(message, f"✅ Куплено скін: {skin['display_name']}!\n\nОдягни: /equipskin {skin['name']}")
         else:
             bot.reply_to(message, "❌ Помилка купівлі!")
@@ -11613,23 +11621,21 @@ def api_webapp_i18n():
     return jsonify({'lang': lang, 'table': table})
 
 
+def webapp_user_id():
+    """id гравця лише з підписаних Telegram initData (без ?user_id= з адреси)."""
+    init_data = request.headers.get('X-Telegram-Init-Data', '') or request.args.get('initData', '')
+    user_data = validate_telegram_init_data(init_data)
+    return user_data.get('id') if user_data else None
+
+
+
 @flask_app.route('/api/webapp/user', methods=['GET'])
 def api_get_user():
     """Отримати дані користувача"""
     try:
-        init_data = request.headers.get('X-Telegram-Init-Data', '')
-        if not init_data:
-            init_data = request.args.get('initData', '')
-        user_data = validate_telegram_init_data(init_data)
-
-        # Fallback: якщо initData немає — дозволяємо (для розробки через ?uid=)
-        if user_data:
-            user_id = user_data.get('id')
-        else:
-            user_id_str = request.args.get('user_id', '0')
-            if not user_id_str or user_id_str.lower() == 'null':
-                return jsonify({'success': False, 'message': 'User ID required'}), 400
-            user_id = int(user_id_str)
+        user_id = webapp_user_id()
+        if not user_id:
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
 
         chat_id = int(request.args.get('chat_id', 0))
 
@@ -11689,27 +11695,14 @@ def api_get_user():
 def api_get_user_chats():
     """Отримати чати користувача"""
     try:
-        # ВАЛІДАЦІЯ
-        init_data = request.headers.get('X-Telegram-Init-Data', '')
-        if not init_data:
-            init_data = request.args.get('initData', '')
-        user_data = validate_telegram_init_data(init_data)
-
-        if user_data:
-            user_id = user_data.get('id')
-        else:
-            user_id_str = request.args.get('user_id', '0')
-            if not user_id_str or user_id_str.lower() == 'null':
-                return jsonify({'success': False, 'message': 'User ID required'}), 400
-            user_id = int(user_id_str)
-
+        user_id = webapp_user_id()
         if not user_id:
-            return jsonify({'success': False, 'message': 'User ID required'}), 400
-        
-        # Get chats from hryaky_data
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+
+        # Хряки гравця з БД (кеш після перезапуску може бути неповним)
         chats = {}
-        for key, h in hryaky_data.items():
-            if h.get('user_id') == user_id:
+        for h in list_hryaky(user_id=user_id):
+            if True:
                 chat_id = h.get('chat_id')
                 if chat_id and chat_id not in chats:
                     chats[chat_id] = {
@@ -11750,14 +11743,10 @@ def api_get_skins():
 def api_get_inventory():
     """Отримати інвентар"""
     try:
-        user_id_str = request.args.get('user_id', '0')
-        if not user_id_str or user_id_str.lower() == 'null':
-            return jsonify({'success': False, 'message': 'User ID required'}), 400
-        user_id = int(user_id_str)
-        chat_id = int(request.args.get('chat_id', 0))
-
+        user_id = webapp_user_id()
         if not user_id:
-            return jsonify({'success': False, 'message': 'User ID required'}), 400
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        chat_id = int(request.args.get('chat_id', 0))
 
         inventory = get_user_inventory(user_id, chat_id or -1)
 
@@ -11781,14 +11770,10 @@ def api_get_inventory():
 def api_get_my_skins():
     """Отримати скіни користувача"""
     try:
-        user_id_str = request.args.get('user_id', '0')
-        if not user_id_str or user_id_str.lower() == 'null':
-            return jsonify({'success': False, 'message': 'User ID required'}), 400
-        user_id = int(user_id_str)
-        chat_id = int(request.args.get('chat_id', 0))
-
+        user_id = webapp_user_id()
         if not user_id:
-            return jsonify({'success': False, 'message': 'User ID required'}), 400
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        chat_id = int(request.args.get('chat_id', 0))
 
         skins = get_user_skins(user_id, chat_id or -1)
         return jsonify({'success': True, 'data': skins}), 200
@@ -11804,20 +11789,11 @@ def api_get_chat_leaderboard():
         
         logger.info(f"Leaderboard chat request: chat_id={chat_id}")
 
-        # Get from hryaky_data cache
-        chat_hryaky = []
-        for key, h in hryaky_data.items():
-            # Filter by chat_id - must match exactly
-            if chat_id and h.get('chat_id') == chat_id:
-                # Get equipped skin for this user
-                equipped_skin = get_user_equipped_skin(h.get('user_id'), h.get('chat_id'))
-                h['skin_icon'] = equipped_skin['icon'] if equipped_skin else '🐷'
-                chat_hryaky.append(h)
-            elif not chat_id or chat_id == 0:
-                # No chat_id provided - skip
-                continue
-
-        chat_hryaky = sorted(chat_hryaky, key=lambda x: x['weight'], reverse=True)[:10]
+        # Топ чату з БД
+        chat_hryaky = list_hryaky(chat_id=chat_id, limit=10) if chat_id else []
+        for h in chat_hryaky:
+            equipped_skin = get_user_equipped_skin(h.get('user_id'), h.get('chat_id'))
+            h['skin_icon'] = equipped_skin['icon'] if equipped_skin else '🐷'
         
         logger.info(f"Leaderboard chat result: {len(chat_hryaky)} players")
 
@@ -11830,15 +11806,11 @@ def api_get_chat_leaderboard():
 def api_get_global_leaderboard():
     """Глобальний топ хряків"""
     try:
-        # Get all hryaks from cache
-        all_hryaky = []
-        for key, h in hryaky_data.items():
-            # Get equipped skin for this user
+        # Глобальний топ з БД
+        all_hryaky = list_hryaky(limit=10)
+        for h in all_hryaky:
             equipped_skin = get_user_equipped_skin(h.get('user_id'), h.get('chat_id'))
             h['skin_icon'] = equipped_skin['icon'] if equipped_skin else '🐷'
-            all_hryaky.append(h)
-
-        all_hryaky = sorted(all_hryaky, key=lambda x: x['weight'], reverse=True)[:10]
 
         return jsonify({'success': True, 'data': all_hryaky}), 200
     except Exception as e:
@@ -11926,8 +11898,9 @@ def api_buy_item():
         if currency['coins'] < item['price']:
             return jsonify({'success': False, 'message': 'Not enough coins'}), 400
 
-        # Buy item
-        update_user_currency(user_id, chat_id, coins=currency['coins'] - item['price'])
+        # Buy item (атомарне списання: подвійне натискання не дасть дві покупки за одну оплату)
+        if spend_coins(user_id, chat_id, item['price']) is None:
+            return jsonify({'success': False, 'message': 'Not enough coins'}), 400
         add_to_inventory(user_id, chat_id, item_id)
         
         logger.info(f"Item purchased: {item_id}")
@@ -11970,6 +11943,9 @@ def api_buy_skin():
             logger.error(f"Skin not found: {skin_name}")
             return jsonify({'success': False, 'message': 'Skin not found'}), 404
 
+        if skin.get('rarity') == EVENT_ONLY_RARITY:
+            return jsonify({'success': False, 'message': 'Цей скін можна отримати лише за івент'}), 400
+
         # Check balance
         currency = get_user_currency(user_id, chat_id)
         logger.info(f"User coins: {currency['coins']}, skin price: {skin['price']}")
@@ -11984,8 +11960,9 @@ def api_buy_skin():
         if has:
             return jsonify({'success': False, 'message': 'Already owned'}), 400
 
-        # Buy skin
-        update_user_currency(user_id, chat_id, coins=currency['coins'] - skin['price'])
+        # Buy skin (атомарне списання)
+        if spend_coins(user_id, chat_id, skin['price']) is None:
+            return jsonify({'success': False, 'message': 'Not enough coins'}), 400
         bought = buy_skin(user_id, chat_id, skin['id'])
         logger.info(f"Buy skin result: {bought}")
         
@@ -12354,35 +12331,49 @@ def api_execute_command():
                 return text
         
         fake_message = FakeMessage(user_id, chat_id, f'/{command}')
-        
-        # Execute command
-        if command == 'grow':
-            grow_hryak(fake_message)
-            return jsonify({'success': True, 'message': 'Хряка отримано!'})
-        elif command == 'daily':
-            daily_cmd(fake_message)
-            return jsonify({'success': True, 'message': 'Бонус отримано!'})
-        elif command == 'quests':
-            quests_cmd(fake_message)
-            return jsonify({'success': True, 'message': 'Квести показані!'})
-        elif command == 'achievements':
-            achievements_cmd(fake_message)
-            return jsonify({'success': True, 'message': 'Досягнення показані!'})
-        elif command == 'menu':
-            menu_cmd(fake_message)
-            return jsonify({'success': True, 'message': 'Меню показане!'})
-        elif command == 'help':
-            help_cmd(fake_message)
-            return jsonify({'success': True, 'message': 'Допомога показана!'})
-        elif command == 'boss':
-            boss_cmd(fake_message)
-            return jsonify({'success': True, 'message': 'Бос показаний!'})
-        else:
+
+        handlers = {
+            'grow': grow_hryak, 'daily': daily_cmd, 'quests': quests_cmd,
+            'achievements': achievements_cmd, 'menu': menu_cmd, 'help': help_cmd,
+            'boss': boss_cmd,
+        }
+        handler = handlers.get(command)
+        if not handler:
             return jsonify({'success': False, 'message': f'Команда не підтримується: {command}'}), 400
+
+        # Виконуємо команду й забираємо її відповідь, щоб показати у веб-застосунку
+        _webapp_capture.buf = []
+        try:
+            handler(fake_message)
+            replies = list(_webapp_capture.buf)
+        finally:
+            _webapp_capture.buf = None
+        lang = i18n.get_lang(user_id)
+        text = '\n\n'.join(i18n.translate(r, lang) for r in replies if r)
+        import re as _re
+        text = _re.sub(r'\*\*|`|__', '', text).replace('\\_', '_').strip()
+        return jsonify({'success': True, 'message': text or 'Готово'})
             
     except Exception as e:
         logger.error(f"API /execute error: {e}")
         return jsonify({'success': False, 'message': str(e)}), 500
+
+# Перехоплення відповідей команд, запущених з веб-застосунку (лише в потоці запиту)
+_webapp_capture = threading.local()
+_send_message_before_capture = bot.send_message
+
+
+def _send_message_with_capture(chat_id, text, *args, **kwargs):
+    buf = getattr(_webapp_capture, 'buf', None)
+    if buf is not None:
+        buf.append(str(text))
+        from types import SimpleNamespace
+        return SimpleNamespace(message_id=0, chat=SimpleNamespace(id=chat_id), text=text)
+    return _send_message_before_capture(chat_id, text, *args, **kwargs)
+
+
+bot.send_message = _send_message_with_capture
+
 
 def run_flask():
     """Запускає Flask сервер на порту Render"""
@@ -12482,7 +12473,7 @@ def admin_set_weight(message):
         
         old_weight = hryak['weight']
         hryak['weight'] = new_weight
-        save_hryaky()
+        save_hryak(hryak)
         
         bot.reply_to(message, f"""✅ Вагу змінено!
 
@@ -12517,7 +12508,7 @@ def admin_add_weight(message):
         
         old_weight = hryak['weight']
         hryak['weight'] += add_kg
-        save_hryaky()
+        save_hryak(hryak)
         
         bot.reply_to(message, f"""✅ Додано вагу!
 
@@ -12800,7 +12791,7 @@ def admin_remove_weight(message):
         old_weight = hryak['weight']
         new_weight = max(1, old_weight - remove_kg)
         hryak['weight'] = new_weight
-        save_hryaky()
+        save_hryak(hryak)
         
         bot.reply_to(message, f"""✅ Віднято вагу!
 
@@ -13156,6 +13147,28 @@ def check_auto_wipe():
 # Реєстрація handler'ів (всі залишаються в bot.py)
 logger.info("📦 Handler'и зареєстровано в bot.py")
 
+# ============================================
+# ФОНОВІ ЗАДАЧІ (війни гільдій, новорічний івент)
+# ============================================
+BACKGROUND_JOBS = []  # функції, які викликаються раз на 10 хвилин
+
+
+def start_background_jobs():
+    """Один спільний планувальник на всі фонові задачі (замість окремих потоків)."""
+    def loop():
+        time.sleep(60)
+        while True:
+            for job in list(BACKGROUND_JOBS):
+                try:
+                    job()
+                except Exception as e:
+                    logger.error(f"❌ Фонова задача {getattr(job, '__name__', job)}: {e}", exc_info=True)
+            time.sleep(600)
+
+    Thread(target=loop, daemon=True).start()
+    logger.info(f"✅ Фонові задачі запущено: {len(BACKGROUND_JOBS)}")
+
+
 # Запускаємо бота з retry logic
 def run_bot_with_retry():
     """Запускає бота з автоматичним перезапуском при помилках"""
@@ -13183,6 +13196,26 @@ def run_bot_with_retry():
 
     # 🔔 Нагадування про годування хряка
     feed_reminders.start(bot, get_hryak, _set_thread_lang)
+
+    # ⚔️ Війни гільдій закінчуються самі; 🎄 подарунки новорічного івенту
+    start_background_jobs()
+
+    # Під час деплою Render шле SIGTERM старій копії: одразу зупиняємо polling,
+    # щоб дві копії не забирали оновлення одна в одної (409) і натискання не губились.
+    import signal
+
+    def _on_sigterm(signum, frame):
+        logger.info("🛑 SIGTERM: зупиняю polling перед вимкненням")
+        try:
+            bot.stop_polling()
+        except Exception:
+            pass
+        os._exit(0)
+
+    try:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    except Exception as e:
+        logger.warning(f"⚠️ Не вдалося підписатися на SIGTERM: {e}")
 
     attempt = 0
     while True:

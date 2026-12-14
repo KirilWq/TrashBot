@@ -15,6 +15,13 @@ let userData = {
     chat_id: null
 };
 
+// Escape user-written text (pig names, usernames) before putting it into HTML
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+}
+
 // Helper function for authenticated requests
 async function apiFetch(url, options = {}) {
     const headers = options.headers || {};
@@ -357,8 +364,10 @@ async function loadSkins() {
                     <div class="icon">${skin.icon}</div>
                     <div class="name">${skin.display_name} (ID: ${skin.id})</div>
                     <div class="desc">${skin.description}</div>
-                    <div class="price">💰 ${skin.price}</div>
-                    <button class="btn btn-primary" onclick="buySkin('${skin.name}', ${skin.price})">Купити</button>
+                    <div class="price">${skin.rarity === 'event' ? '❄️' : '💰 ' + skin.price}</div>
+                    ${skin.rarity === 'event'
+                        ? '<button class="btn" disabled>🎄 Лише за івент</button>'
+                        : `<button class="btn btn-primary" onclick="buySkin('${skin.name}', ${skin.price})">Купити</button>`}
                 `;
                 container.appendChild(skinEl);
             });
@@ -421,7 +430,7 @@ async function loadInventory() {
                     <div class="item-info">
                         <span class="item-icon">${item.icon || '📦'}</span>
                         <div class="item-details">
-                            <span class="item-name">${item.item_name} <span style="opacity:0.5; font-size:11px;">(ID: ${item.id})</span></span>
+                            <span class="item-name">${escapeHtml(item.item_name)} <span style="opacity:0.5; font-size:11px;">(ID: ${item.id})</span></span>
                             <span class="item-quantity">x${item.quantity} | ${item.rarity} | ${item.bonus_type ? '+' + item.bonus_value + ' ' + item.bonus_type : ''}</span>
                         </div>
                     </div>
@@ -529,7 +538,7 @@ async function loadLeaderboard() {
                     <div class="leaderboard-info">
                         <span class="leaderboard-avatar">${skinIcon}</span>
                         <div class="leaderboard-details">
-                            <span class="leaderboard-name">${player.name || 'Невідомо'} (${username})</span>
+                            <span class="leaderboard-name">${escapeHtml(player.name || 'Невідомо')} (${escapeHtml(username)})</span>
                             <span class="leaderboard-value">${player.weight} кг</span>
                         </div>
                     </div>
@@ -571,7 +580,7 @@ async function loadGlobalLeaderboard() {
                     <div class="leaderboard-info">
                         <span class="leaderboard-avatar">${skinIcon}</span>
                         <div class="leaderboard-details">
-                            <span class="leaderboard-name">${player.name || 'Невідомо'} (${username})</span>
+                            <span class="leaderboard-name">${escapeHtml(player.name || 'Невідомо')} (${escapeHtml(username)})</span>
                             <span class="leaderboard-value">${player.weight} кг</span>
                         </div>
                     </div>
@@ -765,10 +774,6 @@ async function equipSkin(skinName) {
     }
 }
 
-function loadGlobalLeaderboard() {
-    // Similar to loadLeaderboard but for global top
-}
-
 async function openCommand(command) {
     // Execute command via API
     try {
@@ -787,7 +792,7 @@ async function openCommand(command) {
         const data = await response.json();
         
         if (data.success) {
-            tg.showAlert(`${command}\n\n✅ ${data.message || 'Виконано!'}`);
+            showResultSheet(command, data.message || 'Готово');
             loadUserData();
         } else {
             tg.showAlert(`${command}\n\n❌ ${data.message || 'Помилка!'}`);
@@ -796,6 +801,29 @@ async function openCommand(command) {
         console.error('Error executing command:', error);
         tg.showAlert(`${command}\n\n❌ Помилка виконання`);
     }
+}
+
+// Shows the command's real answer inside the app (quests, daily bonus, achievements, boss)
+function showResultSheet(title, text) {
+    let sheet = document.getElementById('resultSheet');
+    if (!sheet) {
+        sheet = document.createElement('div');
+        sheet.id = 'resultSheet';
+        sheet.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:1000;display:flex;align-items:flex-end;';
+        sheet.innerHTML = `
+            <div style="background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#000);width:100%;max-height:80vh;overflow:auto;border-radius:16px 16px 0 0;padding:16px;">
+                <div id="resultSheetTitle" style="font-weight:600;margin-bottom:8px;"></div>
+                <div id="resultSheetText" style="white-space:pre-wrap;font-size:14px;line-height:1.4;"></div>
+                <button class="btn btn-primary" style="margin-top:12px;width:100%;" id="resultSheetClose">Закрити</button>
+            </div>`;
+        document.body.appendChild(sheet);
+        sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.style.display = 'none'; });
+        document.getElementById('resultSheetClose').addEventListener('click', () => { sheet.style.display = 'none'; });
+    }
+    document.getElementById('resultSheetTitle').textContent = title;
+    document.getElementById('resultSheetText').textContent = text;
+    sheet.style.display = 'flex';
+    if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
 }
 
 // Bottom nav buttons handlers

@@ -7710,3 +7710,76 @@ def get_casino_stats(casino_id):
         cursor.close()
         conn.close()
 
+
+
+# ============================================
+# ХРЯКИ ДЛЯ ВЕБ-ЗАСТОСУНКУ (прямо з БД, без кешу)
+# ============================================
+
+def list_hryaky(user_id=None, chat_id=None, limit=None):
+    """Хряки з БД за гравцем і/або чатом, від найважчого."""
+    conn = get_connection()
+    if not conn:
+        return []
+    cursor = conn.cursor()
+    try:
+        where, args = [], []
+        if user_id is not None:
+            where.append('user_id = %s'); args.append(user_id)
+        if chat_id is not None:
+            where.append('chat_id = %s'); args.append(chat_id)
+        sql = 'SELECT user_id, chat_id, username, name, weight, max_weight, feed_count FROM hryaky'
+        if where:
+            sql += ' WHERE ' + ' AND '.join(where)
+        sql += ' ORDER BY weight DESC'
+        if limit:
+            sql += ' LIMIT %s'; args.append(int(limit))
+        cursor.execute(sql, tuple(args))
+        return [{
+            'user_id': int(r[0]) if r[0] else None,
+            'chat_id': int(r[1]) if r[1] else None,
+            'username': r[2],
+            'name': r[3],
+            'weight': int(r[4]) if r[4] else 0,
+            'max_weight': int(r[5]) if r[5] else 0,
+            'feed_count': int(r[6]) if r[6] else 0,
+        } for r in cursor.fetchall()]
+    except Exception as e:
+        logger.error(f"❌ Помилка list_hryaky: {e}")
+        return []
+    finally:
+        cursor.close()
+        conn.close()
+
+
+# ============================================
+# АТОМАРНЕ СПИСАННЯ МОНЕТ
+# ============================================
+
+def spend_coins(user_id, chat_id, amount):
+    """Списує монети одним запитом лише якщо їх вистачає.
+    Повертає новий баланс або None, якщо монет не вистачило."""
+    amount = int(amount)
+    if amount <= 0:
+        cur = get_user_currency(user_id, chat_id)
+        return cur['coins'] if cur else 0
+    conn = get_connection()
+    if not conn:
+        return None
+    cursor = conn.cursor()
+    try:
+        cursor.execute('''
+            UPDATE user_currencies SET coins = coins - %s
+            WHERE user_id = %s AND chat_id = %s AND coins >= %s
+            RETURNING coins
+        ''', (amount, user_id, chat_id, amount))
+        row = cursor.fetchone()
+        conn.commit()
+        return int(row[0]) if row else None
+    except Exception as e:
+        logger.error(f"❌ Помилка spend_coins: {e}")
+        conn.rollback()
+        return None
+    finally:
+        cursor.close()
+        conn.close()
