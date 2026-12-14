@@ -3246,7 +3246,7 @@ def _start_markup(private):
 
 _REF_REPLIES = {
     'ok': ("🎁 Тебе запросив друг! Погодуй свого хряка в 3 різні дні, "
-           "і ви обидва отримаєте 🍎 вітаміни ×2, а поки йде новорічний івент, ще й 5 ❄️ сніжинок."),
+           "і ви обидва отримаєте 🍎 вітаміни ×5 і 💰 100 монет, а поки йде новорічний івент, ще й 10 ❄️ сніжинок."),
     'not_new': "ℹ️ Ти вже граєш, тож бонус за запрошення не нараховується.",
     'already': "ℹ️ Тебе вже запросили раніше, бонус за запрошення вже чекає на тебе.",
     'self': "ℹ️ Це твоє власне посилання. Надішли його другові!",
@@ -3302,7 +3302,7 @@ def _invite_text(user_id):
     return ("🎁 <b>Запроси друга в TrashBot</b>\n\n"
             "Твоє посилання:\n" + no_translate(link) + "\n\n"
             "Коли друг уперше відкриє бота за цим посиланням і погодує свого хряка в 3 різні дні, "
-            "ви обидва отримаєте 🍎 вітаміни ×2, а поки йде новорічний івент, ще й 5 ❄️ сніжинок.\n\n"
+            "ви обидва отримаєте 🍎 вітаміни ×5 і 💰 100 монет, а поки йде новорічний івент, ще й 10 ❄️ сніжинок.\n\n"
             f"👥 Запрошено: {invited}\n"
             f"✅ З нагородою: {rewarded}")
 
@@ -3330,6 +3330,11 @@ def invite_callback(call):
                      disable_web_page_preview=True)
 
 
+REF_VITAMINS = 5
+REF_COINS = 100
+REF_FLAKES = 10
+
+
 def referral_reward_after_feed(user_id, chat_id):
     """Після годування: якщо новачок погодував у 3-й різний день, нагороджуємо обох."""
     try:
@@ -3337,18 +3342,20 @@ def referral_reward_after_feed(user_id, chat_id):
         if not res:
             return
         inviter_id, inviter_ok = res
-        flakes = 5 if christmas_event() else 0
-        add_to_inventory(user_id, chat_id, 'vitamins', 2)
+        flakes = REF_FLAKES if christmas_event() else 0
+        add_to_inventory(user_id, chat_id, 'vitamins', REF_VITAMINS)
+        add_coins(user_id, chat_id, REF_COINS, apply_skin_bonus=False)
         if flakes:
             add_event_progress(user_id, chat_id, 'christmas', flakes)
-        gift = "🍎 вітаміни ×2 і 5 ❄️ сніжинок" if flakes else "🍎 вітаміни ×2"
+        gift = "🍎 вітаміни ×5, 💰 100 монет і 10 ❄️ сніжинок" if flakes else "🍎 вітаміни ×5 і 💰 100 монет"
         try:
             bot.send_message(user_id, f"🎁 Ти погодував хряка 3 різні дні! Бонус за запрошення: {gift}.")
         except Exception as e:
             logger.info(f"ℹ️ Новачку {user_id} не надіслано: {e}")
         if inviter_ok:
             inv_chat = referrals.best_pig_chat(inviter_id) or inviter_id
-            add_to_inventory(inviter_id, inv_chat, 'vitamins', 2)
+            add_to_inventory(inviter_id, inv_chat, 'vitamins', REF_VITAMINS)
+            add_coins(inviter_id, inv_chat, REF_COINS, apply_skin_bonus=False)
             if flakes:
                 add_event_progress(inviter_id, inv_chat, 'christmas', flakes)
             try:
