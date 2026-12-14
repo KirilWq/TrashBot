@@ -941,11 +941,11 @@ def init_db():
         shop_items_data = [
             ('vitamins', '🍎 Вітаміни', '+5 кг до наступного годування', 50, 'coins', 'weight_bonus', 5, 0),
             ('trainer', '💪 Тренажер', '+10% до проворності на 24 год', 100, 'coins', 'agility_bonus', 10, 86400),
-            ('shield', '🛡️ Щит', 'Захист від -10% ваги в дуелі', 75, 'coins', 'shield', 10, 0),
+            ('shield', '🛡️ Щит', 'Наступна програна дуель забирає на 10% ваги менше', 75, 'coins', 'shield', 10, 0),
             ('energy', '⚡ Енергетик', 'Зняти кулдаун з /feed', 50, 'coins', 'remove_cooldown', 0, 0),
             ('spermobak', '🧪 Спермобак', 'Зняти кулдаун з /trachen та /breed', 100, 'coins', 'remove_trachen_cooldown', 0, 0),
             ('pastors_milk', '🥛 Молочко пастора', 'Зняти кулдаун з тренування дітей', 100, 'coins', 'remove_child_train_cooldown', 0, 0),
-            ('lucky_charm', '🍀 Підкова', '+5% шанс на перемогу в дуелі', 200, 'coins', 'luck_bonus', 5, 86400)
+            ('lucky_charm', '🍀 Підкова', '+5% шанс критичного удару в дуелях на 24 год', 200, 'coins', 'luck_bonus', 5, 86400)
         ]
 
         for item in shop_items_data:
@@ -7783,3 +7783,192 @@ def spend_coins(user_id, chat_id, amount):
     finally:
         cursor.close()
         conn.close()
+
+
+# ============================================
+# ВЕЛИКЕ ОНОВЛЕННЯ 14.12: нові таблиці (лише додаються, старі дані не чіпаються)
+# ============================================
+
+def ensure_big_update_tables():
+    conn = get_connection()
+    if not conn:
+        return
+    cursor = conn.cursor()
+    try:
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS active_buffs (
+                user_id BIGINT, chat_id BIGINT, buff TEXT,
+                value INTEGER DEFAULT 0, expires_at BIGINT,
+                PRIMARY KEY (user_id, chat_id, buff)
+            )
+        ''')
+        cursor.execute('ALTER TABLE guild_war_participants ADD COLUMN IF NOT EXISTS last_battle BIGINT DEFAULT 0')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS event_rewards_claimed (
+                user_id BIGINT, event_id INTEGER, tier INTEGER, claimed_at BIGINT,
+                PRIMARY KEY (user_id, event_id, tier)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS event_gifts_sent (
+                gift_key TEXT PRIMARY KEY, sent_at BIGINT
+            )
+        ''')
+        # Ексклюзивні скіни новорічного івенту: не продаються (rarity = 'event')
+        for skin in (
+            ('santa_hog', '🎅 Дід Хряк', 'Лише за новорічний івент: 50 сніжинок', 0, 'event', 'coin_bonus', 10, '🎅'),
+            ('snow_boar', '☃️ Сніговий кабан', 'Лише за новорічний івент: 100 сніжинок', 0, 'event', 'all_bonus', 15, '☃️'),
+        ):
+            cursor.execute('''
+                INSERT INTO skins (name, display_name, description, price, rarity, bonus_type, bonus_value, icon)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (name) DO NOTHING
+            ''', skin)
+        conn.commit()
+        logger.info("✅ Таблиці великого оновлення готові")
+    except Exception as e:
+        logger.error(f"❌ ensure_big_update_tables: {e}")
+        conn.rollback()
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def _q(sql, args=(), fetch=None):
+    """Маленький помічник: один запит, одне підключення."""
+    conn = get_connection()
+    if not conn:
+        return None
+    cursor = conn.cursor()
+    try:
+        cursor.execute(sql, args)
+        result = None
+        if fetch == 'one':
+            result = cursor.fetchone()
+        elif fetch == 'all':
+            result = cursor.fetchall()
+        elif fetch == 'rowcount':
+            result = cursor.rowcount
+        conn.commit()
+        return result
+    except Exception as e:
+        logger.error(f"❌ Запит не вдався: {e}")
+        conn.rollback()
+        return None
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def set_buff(user_id, chat_id, buff, value, duration):
+    """Баф гравця. duration у секундах (для щита — довгий, знімається при використанні)."""
+    _q('''
+        INSERT INTO active_buffs (user_id, chat_id, buff, value, expires_at)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (user_id, chat_id, buff) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at
+    ''', (user_id, chat_id, buff, int(value), int(time.time()) + int(duration)))
+
+
+def get_buff(user_id, chat_id, buff):
+    row = _q('SELECT value FROM active_buffs WHERE user_id = %s AND chat_id = %s AND buff = %s AND expires_at > %s',
+             (user_id, chat_id, buff, int(time.time())), fetch='one')
+    return int(row[0]) if row else 0
+
+
+def take_buff(user_id, chat_id, buff):
+    """Забирає одноразовий баф (щит). Повертає його значення або 0."""
+    row = _q('DELETE FROM active_buffs WHERE user_id = %s AND chat_id = %s AND buff = %s AND expires_at > %s RETURNING value',
+             (user_id, chat_id, buff, int(time.time())), fetch='one')
+    return int(row[0]) if row else 0
+
+
+# ---------- війни гільдій ----------
+
+def war_battle(war_id, user_id, guild_id, contribution, cooldown=86400):
+    """Удар у війні: раз на cooldown секунд, лише для учасника війни.
+    Повертає 'ok', 'cooldown' (з часом до кінця) або 'not_joined'."""
+    now = int(time.time())
+    conn = get_connection()
+    if not conn:
+        return ('error', 0)
+    cursor = conn.cursor()
+    try:
+        cursor.execute('''
+            UPDATE guild_war_participants
+            SET contribution = contribution + %s, battles_fought = battles_fought + 1, last_battle = %s
+            WHERE war_id = %s AND user_id = %s AND guild_id = %s AND COALESCE(last_battle, 0) <= %s
+            RETURNING id
+        ''', (contribution, now, war_id, user_id, guild_id, now - cooldown))
+        if cursor.fetchone():
+            cursor.execute('''
+                UPDATE guild_wars SET
+                    attacker_score = attacker_score + CASE WHEN attacker_guild_id = %s THEN %s ELSE 0 END,
+                    defender_score = defender_score + CASE WHEN defender_guild_id = %s THEN %s ELSE 0 END
+                WHERE id = %s
+            ''', (guild_id, contribution, guild_id, contribution, war_id))
+            conn.commit()
+            return ('ok', 0)
+        cursor.execute('SELECT COALESCE(last_battle, 0) FROM guild_war_participants WHERE war_id = %s AND user_id = %s AND guild_id = %s',
+                       (war_id, user_id, guild_id))
+        row = cursor.fetchone()
+        conn.commit()
+        if not row:
+            return ('not_joined', 0)
+        return ('cooldown', int(row[0]) + cooldown - now)
+    except Exception as e:
+        logger.error(f"❌ war_battle: {e}")
+        conn.rollback()
+        return ('error', 0)
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def get_expired_wars(max_age=7 * 86400):
+    rows = _q('''
+        SELECT gw.id, gw.attacker_guild_id, gw.defender_guild_id, gw.attacker_score, gw.defender_score,
+               ag.name, dg.name, ag.chat_id, dg.chat_id
+        FROM guild_wars gw
+        JOIN guilds ag ON gw.attacker_guild_id = ag.id
+        JOIN guilds dg ON gw.defender_guild_id = dg.id
+        WHERE gw.status = 'active' AND gw.started_at < %s
+    ''', (int(time.time()) - max_age,), fetch='all')
+    return rows or []
+
+
+def get_war_top_contributors(war_id, guild_id, limit=3):
+    rows = _q('''
+        SELECT user_id, contribution FROM guild_war_participants
+        WHERE war_id = %s AND guild_id = %s AND contribution > 0
+        ORDER BY contribution DESC LIMIT %s
+    ''', (war_id, guild_id, limit), fetch='all')
+    return [(int(r[0]), int(r[1])) for r in (rows or [])]
+
+
+# ---------- новорічна драбина ----------
+
+def claimed_event_tiers(user_id, event_id):
+    rows = _q('SELECT tier FROM event_rewards_claimed WHERE user_id = %s AND event_id = %s', (user_id, event_id), fetch='all')
+    return {int(r[0]) for r in (rows or [])}
+
+
+def claim_event_tier(user_id, event_id, tier):
+    """True лише перший раз (захист від подвійного натискання)."""
+    n = _q('''
+        INSERT INTO event_rewards_claimed (user_id, event_id, tier, claimed_at)
+        VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING
+    ''', (user_id, event_id, tier, int(time.time())), fetch='rowcount')
+    return bool(n)
+
+
+def mark_gift_sent(gift_key):
+    """True лише для першої копії бота, яка взяла подарунок."""
+    n = _q('INSERT INTO event_gifts_sent (gift_key, sent_at) VALUES (%s, %s) ON CONFLICT DO NOTHING',
+           (gift_key, int(time.time())), fetch='rowcount')
+    return bool(n)
+
+
+def all_hryak_owners():
+    """(user_id, chat_id) усіх хряків."""
+    rows = _q('SELECT user_id, chat_id FROM hryaky', fetch='all')
+    return [(int(r[0]), int(r[1])) for r in (rows or []) if r[0] and r[1]]

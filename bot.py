@@ -27,7 +27,9 @@ def get_quiz_question(question_id):
             return questions[question_id - offset]
     return None
 from db import (
-    init_db, load_from_db, list_hryaky, spend_coins, save_hryak_to_db, save_stats_record, save_warns_record,
+    init_db, load_from_db, list_hryaky, spend_coins, ensure_big_update_tables,
+    set_buff, get_buff, take_buff, war_battle, get_expired_wars, get_war_top_contributors,
+    claimed_event_tiers, claim_event_tier, mark_gift_sent, all_hryak_owners, save_hryak_to_db, save_stats_record, save_warns_record,
     save_spam_record, save_manual_users_to_db, get_hryak_from_db,
     get_user_currency, update_user_currency, add_coins, add_xp,
     get_daily_quests, update_daily_quest, reset_daily_quests, claim_daily_quest,
@@ -203,6 +205,7 @@ bot = telebot.TeleBot(BOT_TOKEN, threaded=True, exception_handler=_KeepPollingEx
 # 🌐 Локалізація (uk / en / ru)
 import i18n
 import feed_reminders
+import feed_events
 from i18n import no_translate
 i18n.install(bot)
 
@@ -272,7 +275,7 @@ DAILY_QUESTS = {
     'feed_3_times': {'name': '🍽️ Годувальник', 'desc': 'Нагодуй хряка 2 рази за день', 'target': 2, 'reward_coins': 50, 'reward_xp': 20},
     'win_2_duels': {'name': '⚔️ Дуелянт', 'desc': 'Виграй 2 дуелі', 'target': 2, 'reward_coins': 100, 'reward_xp': 40},
     'lose_10kg': {'name': '🥗 Схуднення', 'desc': 'Хряк скине 10 кг або більше за одне годування', 'target': 1, 'reward_coins': 50, 'reward_xp': 20},
-    'gain_20kg': {'name': '💪 Набір маси', 'desc': 'Хряк набере 20 кг за одне годування', 'target': 1, 'reward_coins': 75, 'reward_xp': 30},
+    'gain_20kg': {'name': '💪 Набір маси', 'desc': 'Хряк набере 20 кг або більше за одне годування', 'target': 1, 'reward_coins': 75, 'reward_xp': 30},
     'chat_active': {'name': '💬 Балакун', 'desc': 'Напиши 50 повідомлень у чаті', 'target': 50, 'reward_coins': 75, 'reward_xp': 30},
     'feed_friends': {'name': '🤝 Дружній', 'desc': 'Нагодуй хряка, коли в чаті 3+ гравців з хряками', 'target': 1, 'reward_coins': 50, 'reward_xp': 20},
 }
@@ -525,6 +528,12 @@ def calculate_duel_result(hryak1, hryak2, user1_id=None, user2_id=None, chat_id=
     agility1 = random.randint(1, 20) + (hryak1['feed_count'] * 0.1)
     agility2 = random.randint(1, 20) + (hryak2['feed_count'] * 0.1)
 
+    # 💪 Тренажер: +10% до проворності на 24 год
+    if user1_id and chat_id:
+        agility1 *= 1 + get_buff(user1_id, chat_id, 'agility') / 100
+    if user2_id and chat_id:
+        agility2 *= 1 + get_buff(user2_id, chat_id, 'agility') / 100
+
     power1 = mass_factor1 + agility1
     power2 = mass_factor2 + agility2
 
@@ -543,6 +552,11 @@ def calculate_duel_result(hryak1, hryak2, user1_id=None, user2_id=None, chat_id=
     # Критичний удар (10% + бонус удачі, кожен % удачі = +0.5% крита)
     crit_chance1 = 0.1 + (luck1 * 0.5 / 100)
     crit_chance2 = 0.1 + (luck2 * 0.5 / 100)
+    # 🍀 Підкова: +5% до шансу криту на 24 год
+    if user1_id and chat_id:
+        crit_chance1 += get_buff(user1_id, chat_id, 'luck') / 100
+    if user2_id and chat_id:
+        crit_chance2 += get_buff(user2_id, chat_id, 'luck') / 100
     
     crit1 = random.random() < crit_chance1
     crit2 = random.random() < crit_chance2
@@ -568,6 +582,12 @@ def calculate_duel_result(hryak1, hryak2, user1_id=None, user2_id=None, chat_id=
 # ============================================
 # ХРЯКИ (ТІЛЬКИ БД, JSON файли видалено)
 # ============================================
+# Предмети-бафи для дуелей: (баф, значення, тривалість, текст після /use)
+BUFF_ITEMS = {
+    'trainer': ('agility', 10, 86400, "💪 **Тренажер використано!**\n\nПроворність у дуелях +10% на 24 години."),
+    'lucky_charm': ('luck', 5, 86400, "🍀 **Підкову використано!**\n\nШанс критичного удару в дуелях +5% на 24 години."),
+    'shield': ('shield', 10, 30 * 86400, "🛡️ **Щит одягнено!**\n\nНаступна програна дуель забере на 10% ваги менше."),
+}
 EVENT_ONLY_RARITY = 'event'  # скіни за івент, у продаж не йдуть
 hryaky_data = {}  # Порожній словник — дані завантажуються з БД при старті
 
@@ -731,8 +751,7 @@ def feed_hryak(user_id, chat_id):
             if change > 0:
                 change += bonus  # Підсилюємо набір ваги
             else:
-                change -= bonus  # Зменшуємо втрату (робимо менш негативним)
-                change = max(-20, change)  # Максимальна втрата -20 кг
+                change = min(0, change + bonus)  # Зменшуємо втрату (скін пом'якшує схуднення)
             logger.info(f"🎨 Скін бонус: weight={skin_weight_bonus}% + all={skin_all_bonus}% = {change:+d} кг")
 
         # Баф для @terchizz - кращі шанси на набір ваги
@@ -942,7 +961,7 @@ def feed_hryak_cmd(message):
         update_daily_quest(user_id, chat_id, 'feed_3_times', new_feed_progress, FEED_QUEST_TARGET, completed=feed_completed)
         
         # Квест: набір 20 кг
-        if actual_change == 20:
+        if actual_change >= 20:
             gain_quest = quest_progress.get('gain_20kg', {'progress': 0, 'target': 1})
             new_gain_progress = min(gain_quest['progress'] + 1, gain_quest['target'])
             gain_completed = new_gain_progress >= gain_quest['target']
@@ -971,6 +990,26 @@ def feed_hryak_cmd(message):
         # 🎄 ІВЕНТ: Різдво - ті самі дії дають сніжинки
         add_event_progress(user_id, chat_id, 'christmas', 1)
         check_event_random_drop(user_id, chat_id, 'christmas', 'годування хряка')
+
+        # 🎲 Випадкова пригода (~7%)
+        adventure = feed_events.roll()
+        if adventure:
+            adv_text, adv_kg, adv_coins, adv_flakes = adventure
+            effects = []
+            if adv_kg:
+                fresh = get_hryak(user_id, chat_id)
+                if fresh:
+                    fresh['weight'] = max(1, fresh['weight'] + adv_kg)
+                    fresh['max_weight'] = max(fresh['max_weight'], fresh['weight'])
+                    save_hryak(fresh)
+                    effects.append(f"{adv_kg:+d} кг")
+            if adv_coins:
+                add_coins(user_id, chat_id, adv_coins, apply_skin_bonus=False)
+                effects.append(f"+{adv_coins} монет")
+            if adv_flakes and christmas_event():
+                add_event_progress(user_id, chat_id, 'christmas', adv_flakes)
+                effects.append(f"+{adv_flakes} ❄️")
+            text += f"\n\n🎲 **Пригода!** {adv_text}" + (f" ({', '.join(effects)})" if effects else "")
 
         bot.reply_to(message, text, parse_mode="Markdown")
         logger.info(f"✅ /feed успішно для {user_id}")
@@ -1388,7 +1427,14 @@ def duel_accept_callback(call):
         winner_name = "Нічия"
         loser_name = ""
 
+    shield_text = ""
     if winner != 0:
+        # 🛡️ Щит програвшого: втрата на 10% ваги менша (одноразово)
+        loser_id = opponent_id if winner == 1 else challenger_id
+        shield = take_buff(loser_id, chat_id, 'shield')
+        if shield:
+            loss_percent = max(0, loss_percent - shield / 100)
+            shield_text = "🛡️ Щит зменшив втрату!\n"
         loss = int(loser_hryak['weight'] * loss_percent)
         gain = int(loss * 0.5)
 
@@ -1403,7 +1449,7 @@ def duel_accept_callback(call):
 🏆 Переможець: {winner_name}
 💀 Програвший: {loser_name}
 
-📉 {loser_name} втратив {loss} кг ({int(loss_percent*100)}%)
+{shield_text}📉 {loser_name} втратив {loss} кг ({int(loss_percent*100)}%)
 📈 {winner_name} отримав {gain} кг
 
 💪 Сила переможця: {result['power1'] if winner == 1 else result['power2']:.1f}
@@ -4167,6 +4213,9 @@ def use_cmd(message):
                     text = f"🥛 **{item['name']} використано!**\n\nНемає активного кулдауну."
             else:
                 text = "❌ Помилка БД!"
+        elif item_id in BUFF_ITEMS:
+            buff, value, duration, text = BUFF_ITEMS[item_id]
+            set_buff(user_id, chat_id, buff, value, duration)
         else:
             text = f"✅ **{item['name']} використано!**\n\nЕфект: {item['description']}"
 
@@ -4336,12 +4385,16 @@ def daily_cmd(message):
             add_coins(user_id, chat_id, coins)
             add_xp(user_id, chat_id, xp)
             update_daily_bonus(user_id, chat_id, now, new_streak)
+            flake_line = ""
+            if christmas_event():
+                add_event_progress(user_id, chat_id, 'christmas', 1)
+                flake_line = "❄️ Сніжинка: +1\n"
             
             text = f"""🎁 **ЩОДЕННИЙ БОНУС!**
 
 💵 Монет: +{coins}
 ⭐ XP: +{xp}
-🔥 Стрік: {new_streak} днів поспіль!
+{flake_line}🔥 Стрік: {new_streak} днів поспіль!
 
 Продовжуй заходити щодня для більших нагород!"""
         
@@ -8493,25 +8546,39 @@ def guild_war_battle_cmd(message):
             bot.reply_to(message, "❌ У тебе немає хряка!")
             return
         
-        # Битва в кожній війні
+        # Битва в кожній війні: раз на 24 год, лише для тих, хто приєднався (/guild_war_join)
         total_contribution = 0
-        
+        cooldown_left = 0
+        not_joined = 0
+
         for war in wars:
             # Розрахунок внеску (вага хряка * 2)
             contribution = hryak['weight'] * 2
-            add_war_contribution(war['id'], user_id, user_guild['id'], contribution)
-            total_contribution += contribution
-        
+            status, left = war_battle(war['id'], user_id, user_guild['id'], contribution)
+            if status == 'ok':
+                total_contribution += contribution
+            elif status == 'cooldown':
+                cooldown_left = max(cooldown_left, left)
+            elif status == 'not_joined':
+                not_joined += 1
+
+        if total_contribution == 0:
+            if cooldown_left > 0:
+                hours, minutes = cooldown_left // 3600, (cooldown_left % 3600) // 60
+                bot.reply_to(message, f"⏳ Ти вже бився сьогодні. Наступна битва через {hours} год {minutes} хв.")
+            elif not_joined:
+                bot.reply_to(message, "❌ Спершу приєднайся до війни: /guild_war_join")
+            else:
+                bot.reply_to(message, "❌ Не вдалося провести битву, спробуй пізніше.")
+            return
+
         text = f"⚔️ **БИТВА ВІДБУЛАСЯ!**\n\n"
         text += f"Ваш внесок: {total_contribution} очок\n"
-        
-        if total_contribution > 0:
-            add_coins(user_id, chat_id, 50)
-            add_xp(user_id, chat_id, 25)
-            text += "💰 +50 монет\n"
-            text += "⭐ +25 XP\n"
-        
-        text += "\nКулдаун: 24 години"
+        add_coins(user_id, chat_id, 50)
+        add_xp(user_id, chat_id, 25)
+        text += "💰 +50 монет\n"
+        text += "⭐ +25 XP\n"
+        text += "\nНаступна битва: через 24 години"
         
         bot.reply_to(message, text, parse_mode="Markdown")
         
@@ -10376,7 +10443,7 @@ def skins_cmd(message):
             text = f"""{skin['icon']} **{skin['display_name']}**
 
 {skin['description']}
-💰 Ціна: {skin['price']} монет
+💰 Ціна: {"лише за новорічний івент ❄️" if skin['rarity'] == EVENT_ONLY_RARITY else str(skin['price']) + " монет"}
 ⭐ Рідкість: {skin['rarity'].upper()} {rarity_emoji}"""
             
             if skin['bonus_type']:
@@ -10413,7 +10480,8 @@ def skins_cmd(message):
             text = "🎨 **МАГАЗИН СКІНІВ**\n\n"
             for skin in all_skins:
                 rarity_emoji = "⚪" if skin['rarity'] == 'common' else "🟢" if skin['rarity'] == 'rare' else "🔵" if skin['rarity'] == 'epic' else "🟣" if skin['rarity'] == 'legendary' else "🟡"
-                text += f"{skin['icon']} **{skin['display_name']}** - {skin['price']} монет {rarity_emoji}\n"
+                price_text = "лише за новорічний івент ❄️" if skin['rarity'] == EVENT_ONLY_RARITY else f"{skin['price']} монет"
+                text += f"{skin['icon']} **{skin['display_name']}** - {price_text} {rarity_emoji}\n"
                 text += f"  _{skin['description']}_\n\n"
             
             text += "**Купити:** /buyskin <назва>\n**Одягнути:** /equipskin <назва>"
@@ -10831,6 +10899,8 @@ def boss_cmd(message):
 
                     # 🎃 ІВЕНТ: Хелловін - атака боса = прогрес
                     add_event_progress(user_id, chat_id, 'halloween', 1)
+                    # 🎄 Новорічний івент: атака боса = сніжинка
+                    add_event_progress(user_id, chat_id, 'christmas', 1)
                 else:
                     bot.reply_to(message, "❌ Помилка атаки! Спробуй ще раз.")
         else:
@@ -10903,6 +10973,14 @@ def events_cmd(message):
 ⏳ Закінчується через: {days_left} дн.
 
 """
+            if event['event_type'] == 'christmas':
+                event_text = f"""{status_emoji} **{event['name']}** (ID: `{event['id']}`)
+Драбина нагород за сніжинки:
+{ny_ladder_text(user_id, event)}
+Забрати: /eventsclaim {event['id']}
+⏳ Закінчується через: {days_left} дн.
+
+"""
 
             # Якщо текст занадто великий, розбиваємо
             if len(current_text) + len(event_text) > 3000:
@@ -10955,6 +11033,16 @@ def claim_events_cmd(message):
 
         if not event:
             bot.reply_to(message, "❌ Івент не знайдено!")
+            return
+
+        # 🎄 Новорічний івент: драбина з кількох сходинок
+        if event['event_type'] == 'christmas':
+            got = ny_claim(user_id, chat_id, event)
+            if got:
+                bot.reply_to(message, "🎉 Нагороди отримано:\n" + '\n'.join(f"• {g}" for g in got) +
+                             "\n\nСкін одягнути: /equipskin santa_hog або /equipskin snow_boar\n\n" + ny_ladder_text(user_id, event))
+            else:
+                bot.reply_to(message, "❄️ Поки нічого забрати.\n\n" + ny_ladder_text(user_id, event))
             return
 
         # Перевіряємо прогрес
@@ -11091,6 +11179,142 @@ def event_progress_cmd(message):
     except Exception as e:
         logger.error(f"❌ Помилка /eventprogress: {e}", exc_info=True)
         bot.reply_to(message, f"❌ Помилка: {e}")
+
+
+# ============================================
+# 🎄 НОВОРІЧНА ДРАБИНА (пропозиція 5.1)
+# ============================================
+# (сніжинки, тип, значення, текст нагороди)
+NY_LADDER = [
+    (10, 'coins', 100, '💰 100 монет'),
+    (25, 'item', ('vitamins', 3), '🍎 Вітаміни ×3'),
+    (50, 'skin', 'santa_hog', '🎅 скін «Дід Хряк»'),
+    (100, 'skin', 'snow_boar', '☃️ скін «Сніговий кабан»'),
+]
+NY_GIFT_DAYS = {'12-19': '🎁 День святого Миколая!', '12-31': '🎆 Новий рік!'}
+NY_GIFT_FLAKES = 5
+
+
+def christmas_event():
+    """Активний новорічний івент або None."""
+    try:
+        now = int(time.time())
+        for event in get_all_events():
+            if event['event_type'] == 'christmas' and event['is_active'] and event['start_date'] <= now <= event['end_date']:
+                return event
+    except Exception as e:
+        logger.error(f"❌ christmas_event: {e}")
+    return None
+
+
+def ny_ladder_text(user_id, event):
+    """Сходинки драбини з позначками для гравця."""
+    progress = get_user_event_progress(user_id, event['id'])
+    flakes = progress['progress'] if progress else 0
+    claimed = ny_claimed_tiers(user_id, event, progress)
+    lines = [f"❄️ Твої сніжинки: {flakes}"]
+    for i, (need, _, _, label) in enumerate(NY_LADDER):
+        mark = '✅' if i in claimed else ('🎁' if flakes >= need else '🔒')
+        lines.append(f"{mark} {need} ❄️ → {label}")
+    lines.append("Сніжинки дають: /feed, /daily, вікторина, атака на боса, подарунки.")
+    lines.append("Скіни 🎅 і ☃️ не продаються, лише за івент.")
+    return '\n'.join(lines)
+
+
+def ny_claimed_tiers(user_id, event, progress=None):
+    claimed = set(claimed_event_tiers(user_id, event['id']))
+    # Хто вже забрав стару нагороду за 10 сніжинок, той має першу сходинку
+    if progress is None:
+        progress = get_user_event_progress(user_id, event['id'])
+    if progress and progress.get('reward_claimed'):
+        claimed.add(0)
+    return claimed
+
+
+def ny_claim(user_id, chat_id, event):
+    """Видає всі досягнуті й ще не забрані сходинки. Повертає список текстів нагород."""
+    progress = get_user_event_progress(user_id, event['id'])
+    flakes = progress['progress'] if progress else 0
+    claimed = ny_claimed_tiers(user_id, event, progress)
+    got = []
+    for i, (need, kind, value, label) in enumerate(NY_LADDER):
+        if flakes < need or i in claimed:
+            continue
+        if not claim_event_tier(user_id, event['id'], i):
+            continue  # уже забрано (подвійне натискання)
+        if kind == 'coins':
+            add_coins(user_id, chat_id, value, apply_skin_bonus=False)
+            if progress and not progress.get('reward_claimed'):
+                claim_event_reward(user_id, event['id'])
+        elif kind == 'item':
+            add_to_inventory(user_id, chat_id, value[0], value[1])
+        elif kind == 'skin':
+            skin = get_skin_by_name(value)
+            if skin:
+                buy_skin(user_id, chat_id, skin['id'])
+        got.append(label)
+    return got
+
+
+def ny_gift_job():
+    """19 і 31 грудня (за Києвом, з 10:00): +5 сніжинок усім гравцям і листівка в чати з хряками."""
+    from datetime import datetime
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo('Europe/Kiev'))
+    except Exception:
+        now = datetime.utcfromtimestamp(time.time() + 7200)
+    day = now.strftime('%m-%d')
+    if day not in NY_GIFT_DAYS or now.hour < 10:
+        return
+    event = christmas_event()
+    if not event:
+        return
+    if not mark_gift_sent(f"ny-{now.year}-{day}"):
+        return  # уже роздано
+    owners = all_hryak_owners()
+    users_done = set()
+    chats = set()
+    for user_id, chat_id in owners:
+        chats.add(chat_id)
+        if user_id in users_done:
+            continue
+        users_done.add(user_id)
+        update_event_progress(user_id, event['id'], chat_id, NY_GIFT_FLAKES)
+    logger.info(f"🎁 Новорічний подарунок: {len(users_done)} гравців, {len(chats)} чатів")
+    caption = f"{NY_GIFT_DAYS[day]}\n\nКожен гравець отримав +{NY_GIFT_FLAKES} ❄️ сніжинок у новорічний івент.\nПеревір драбину нагород: /events"
+    for chat_id in chats:
+        try:
+            lang = i18n.get_lang(int(chat_id)) if int(chat_id) > 0 else i18n.DEFAULT_LANG
+            text = i18n.translate(caption, lang)
+            if not pigs.send_random(bot, chat_id, caption=text):
+                bot.send_message(chat_id, caption)
+        except Exception as e:
+            logger.warning(f"⚠️ Подарунок у чат {chat_id} не надіслано: {e}")
+        time.sleep(2)  # повільно, щоб не впертися в ліміт Telegram
+
+
+def end_wars_job():
+    """Війни, що тривають 7 днів, закінчуються: більше очок — перемога (нічия — оборонець тримає територію)."""
+    for war_id, att_id, def_id, att_score, def_score, att_name, def_name, att_chat, def_chat in get_expired_wars():
+        winner_id = att_id if (att_score or 0) > (def_score or 0) else def_id
+        winner_name = att_name if winner_id == att_id else def_name
+        if not end_war(war_id, winner_id):
+            continue
+        # Топ-3 бійців переможця отримують 🍎 вітаміни ×2
+        top = get_war_top_contributors(war_id, winner_id)
+        chat_for_prize = att_chat if winner_id == att_id else def_chat
+        for uid, _ in top:
+            add_to_inventory(uid, chat_for_prize, 'vitamins', 2)
+        text = (f"🏁 Війна закінчилась!\n\n{att_name} {att_score or 0} : {def_score or 0} {def_name}\n"
+                f"🏆 Переможець: {winner_name}\n🍎 Топ-бійці переможця отримали вітаміни ×2.")
+        for chat in {att_chat, def_chat}:
+            if chat:
+                try:
+                    bot.send_message(chat, text)
+                except Exception as e:
+                    logger.warning(f"⚠️ Підсумок війни в чат {chat} не надіслано: {e}")
+        logger.info(f"🏁 Війна {war_id} завершена, переможець {winner_id}")
 
 
 def add_event_progress(user_id, chat_id, event_type, progress_amount=1):
@@ -11300,6 +11524,7 @@ logger.info("=" * 50)
 
 # Ініціалізація бази даних і завантаження даних
 init_db()
+ensure_big_update_tables()
 load_from_db(hryaky_data, stats_data, warns_data, spam_data, manual_users)
 
 # Встановлюємо кнопку меню для всіх нових чатів
@@ -12284,6 +12509,9 @@ def api_use_item():
                 save_hryak_to_db(f"{chat_id}_{user_id}", hryak)
             else:
                 return jsonify({'success': False, 'message': 'No hryak'}), 400
+        elif item_id in BUFF_ITEMS:
+            buff, value, duration, _ = BUFF_ITEMS[item_id]
+            set_buff(user_id, chat_id, buff, value, duration)
 
         # Remove item
         remove_from_inventory(user_id, chat_id, item_id, 1)
@@ -13150,7 +13378,7 @@ logger.info("📦 Handler'и зареєстровано в bot.py")
 # ============================================
 # ФОНОВІ ЗАДАЧІ (війни гільдій, новорічний івент)
 # ============================================
-BACKGROUND_JOBS = []  # функції, які викликаються раз на 10 хвилин
+BACKGROUND_JOBS = [end_wars_job, ny_gift_job]  # викликаються раз на 10 хвилин
 
 
 def start_background_jobs():
