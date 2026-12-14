@@ -37,8 +37,11 @@ ADVENTURES = [
 ]
 
 
-def roll(rng=random):
-    """Повертає (текст, кг, монети, сніжинки) або None, якщо пригоди немає."""
-    if rng.random() >= CHANCE:
+def roll(rng=random, chance=None):
+    """Повертає (текст, кг, монети, сніжинки) або None, якщо пригоди немає.
+
+    chance: шанс пригоди (за замовчуванням CHANCE; прокачка «Нюх» підвищує його).
+    """
+    if rng.random() >= (CHANCE if chance is None else chance):
         return None
     return rng.choice(ADVENTURES)

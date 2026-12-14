@@ -94,7 +94,7 @@ def _take_due(now):
     ''', (int(now),), fetch=True) or []
 
 
-def _loop(bot, get_hryak, set_lang):
+def _loop(bot, get_hryak, set_lang, cooldown=None):
     while True:
         try:
             for chat_id, user_id, name in _take_due(time.time()):
@@ -102,7 +102,13 @@ def _loop(bot, get_hryak, set_lang):
                     hryak = get_hryak(user_id, chat_id)
                     if not hryak:
                         continue
-                    if hryak['last_feed'] and time.time() - hryak['last_feed'] < FEED_COOLDOWN:
+                    cd = FEED_COOLDOWN
+                    if cooldown:
+                        try:
+                            cd = cooldown(hryak)
+                        except Exception:
+                            cd = FEED_COOLDOWN
+                    if hryak['last_feed'] and time.time() - hryak['last_feed'] < cd - 60:
                         continue  # вже нагодував раніше, нагадувати нема про що
                     set_lang(user_id)
                     who = f'<a href="tg://user?id={int(user_id)}">{_keep(html.escape(name or "Гравець"))}</a>'
@@ -120,8 +126,9 @@ def _loop(bot, get_hryak, set_lang):
         time.sleep(30)
 
 
-def start(bot, get_hryak, set_lang):
+def start(bot, get_hryak, set_lang, cooldown=None):
+    """cooldown(hryak) -> секунди між годуваннями (з урахуванням прокачки «Годівниця»)."""
     init_tables()
-    threading.Thread(target=_loop, args=(bot, get_hryak, set_lang), daemon=True,
+    threading.Thread(target=_loop, args=(bot, get_hryak, set_lang, cooldown), daemon=True,
                      name='feed-reminders').start()
     logger.info("🔔 Нагадування про годування запущено")

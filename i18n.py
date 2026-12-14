@@ -192,7 +192,11 @@ def translate_markup(markup, lang):
         if not has_markers:
             return markup
     m = copy.deepcopy(markup)
-    m.keyboard = [[_tr_button(b, lang) for b in row] for row in m.keyboard]
+    rows = [[_tr_button(b, lang) for b in row] for row in m.keyboard]
+    try:
+        m.keyboard = rows
+    except AttributeError:  # новіші pyTelegramBotAPI: keyboard лише для читання
+        m.inline_keyboard = rows
     return m
 
 

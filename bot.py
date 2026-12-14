@@ -137,6 +137,20 @@ def admin_only(func):
 from html import escape as _html_escape
 
 
+def wallet_line(result):
+    """Рядок про бонус «Скарбнички» для повідомлення про годування (або порожній)."""
+    n = (result or {}).get('bonus_coins') or 0
+    return f"\n💰 Скарбничка: +{n} монет" if n else ""
+
+
+def feed_cd_of(hryak):
+    """Кулдаун годування хряка в секундах (12 год або менше з прокачаною «Годівницею»)."""
+    try:
+        return upgrades.feed_cooldown(hryak.get('user_id'), hryak.get('chat_id'))
+    except Exception:
+        return 43200
+
+
 def escape_markdown(text):
     """Екранує спеціальні символи MarkdownV2 в тексті"""
     if not isinstance(text, str):
@@ -211,6 +225,7 @@ import feed_reminders
 import feed_events
 import visuals
 import referrals
+import upgrades
 from db import get_weight_history, get_pig_rank
 from i18n import no_translate
 i18n.install(bot)
@@ -543,6 +558,12 @@ def calculate_duel_result(hryak1, hryak2, user1_id=None, user2_id=None, chat_id=
     power1 = mass_factor1 + agility1
     power2 = mass_factor2 + agility2
 
+    # 💪 Прокачка «М'язи»: +3% сили за рівень
+    if user1_id and chat_id:
+        power1 *= upgrades.duel_multiplier(user1_id, chat_id)
+    if user2_id and chat_id:
+        power2 *= upgrades.duel_multiplier(user2_id, chat_id)
+
     # Отримуємо бонуси удачі від скінів (впливають на шанс крита)
     luck1 = 0
     luck2 = 0
@@ -731,10 +752,14 @@ def feed_hryak(user_id, chat_id):
     logger.info(f"🔍 last_feed з БД: {hryak['last_feed']}, now: {now}, різниця: {now - hryak['last_feed']} сек")
 
     # Перевіряємо чи пройшло 12 годин (або це перше годування)
-    if hryak['last_feed'] > 0 and now - hryak['last_feed'] < 43200:  # 12 годин = 43200 секунд
-        left = feed_reminders.time_left_text(43200 - (now - hryak['last_feed']))
+    up_levels = upgrades.get_levels(user_id, chat_id)
+    cooldown = upgrades.feed_cooldown(user_id, chat_id, up_levels)
+    if hryak['last_feed'] > 0 and now - hryak['last_feed'] < cooldown:
+        left = feed_reminders.time_left_text(cooldown - (now - hryak['last_feed']))
         logger.info(f"⏳ Ще рано для {key}, залишилось {left}")
-        return None, f"Ще рано! Годувати можна раз на 12 годин. Залишилось {left}."
+        if cooldown == 43200:
+            return None, f"Ще рано! Годувати можна раз на 12 годин. Залишилось {left}."
+        return None, f"Ще рано! З твоєю годівницею годувати можна раз на {cooldown // 3600} год. Залишилось {left}."
 
     # Годуємо — блокуємо для thread safety
     with hryak_lock:
@@ -743,8 +768,9 @@ def feed_hryak(user_id, chat_id):
 
         logger.info(f"💾 Оновлено last_feed={now} для {key}")
 
-        # Зміна ваги (від -10 до +30 кг) - зміщено вгору для кращих шансів
-        change = random.randint(-10, 30)
+        # Зміна ваги (від -10 до +30 кг), прокачка «Шлунок» і «Апетит» зсувають межі
+        low, high = upgrades.feed_range(up_levels)
+        change = random.randint(low, high)
 
         # Отримуємо бонуси від скіну
         skin_weight_bonus = get_skin_bonus(user_id, chat_id, 'weight_bonus')
@@ -763,7 +789,7 @@ def feed_hryak(user_id, chat_id):
         # Баф для @terchizz - кращі шанси на набір ваги
         if user_id == 1044325356:  # terchizz user ID
             # Додатковий баф: від -5 до +35 замість -10 до +30
-            change = random.randint(-5, 35)
+            change = random.randint(max(-5, low), high + 5)
             logger.info(f"🎁 @terchizz баф активовано: change={change}")
 
         old_weight = hryak['weight']
@@ -778,13 +804,18 @@ def feed_hryak(user_id, chat_id):
 
     save_hryak(hryak)
     referral_reward_after_feed(user_id, chat_id)
+    bonus_coins = upgrades.feed_bonus_coins(up_levels)
+    if bonus_coins:
+        add_coins(user_id, chat_id, bonus_coins, apply_skin_bonus=False)
 
     result = {
         'old_weight': old_weight,
         'new_weight': hryak['weight'],
         'change': change,
         'feed_count': hryak['feed_count'],
-        'hryak': hryak
+        'hryak': hryak,
+        'bonus_coins': bonus_coins,
+        'up_levels': up_levels,
     }
     logger.info(f"✅ Нагодовано {key}: {old_weight} → {hryak['weight']} кг ({change:+d})")
     return result, None
@@ -921,7 +952,7 @@ def feed_hryak_cmd(message):
 
 Вага: {result['old_weight']} → {result['new_weight']} кг ({text_change})
 Всього нагодовано: {result['feed_count']} разів
-💰 Нагорода: +5 монет, +2 XP
+💰 Нагорода: +5 монет, +2 XP{wallet_line(result)}
 
 🐷 {hryak_name}"""
 
@@ -997,7 +1028,7 @@ def feed_hryak_cmd(message):
         check_event_random_drop(user_id, chat_id, 'christmas', 'годування хряка')
 
         # 🎲 Випадкова пригода (~7%)
-        adventure = feed_events.roll()
+        adventure = feed_events.roll(chance=upgrades.adventure_chance(result.get('up_levels') or {}))
         if adventure:
             adv_text, adv_kg, adv_coins, adv_flakes = adventure
             effects = []
@@ -1044,7 +1075,7 @@ def my_hryak(message):
         if hryak['last_feed'] == 0:
             feed_status = "✅ Можна годувати!"
         else:
-            time_left = 43200 - (now - hryak['last_feed'])  # 12 годин
+            time_left = feed_cd_of(hryak) - (now - hryak['last_feed'])
             if time_left <= 0:
                 feed_status = "✅ Можна годувати!"
             else:
@@ -2224,12 +2255,12 @@ def feed_remind_callback(call):
         if not hryak:
             bot.answer_callback_query(call.id, "❌ У тебе ще немає хряка! Введи /grow щоб отримати.", show_alert=True)
             return
-        left = 43200 - (time.time() - (hryak.get('last_feed') or 0))
+        left = feed_cd_of(hryak) - (time.time() - (hryak.get('last_feed') or 0))
         if not hryak.get('last_feed') or left <= 0:
             bot.answer_callback_query(call.id, "🍽️ Хряка вже можна годувати! Пиши /feed", show_alert=True)
             return
         name = call.from_user.first_name or (f"@{call.from_user.username}" if call.from_user.username else "Гравець")
-        if feed_reminders.set_reminder(chat_id, user_id, hryak['last_feed'] + 43200, name) is None:
+        if feed_reminders.set_reminder(chat_id, user_id, hryak['last_feed'] + feed_cd_of(hryak), name) is None:
             bot.answer_callback_query(call.id, "❌ Не вдалося зберегти нагадування, спробуй пізніше.", show_alert=True)
             return
         left_text = feed_reminders.time_left_text(left)
@@ -2397,7 +2428,7 @@ def menu_callback(call):
 
 Вага: {result['old_weight']} → {result['new_weight']} кг ({text_change})
 Всього нагодовано: {result['feed_count']} разів
-💰 Нагорода: +5 монет, +2 XP
+💰 Нагорода: +5 монет, +2 XP{wallet_line(result)}
 
 🐷 {hryak_name}"""
                     
@@ -2411,7 +2442,7 @@ def menu_callback(call):
                 else:
                     text = "❌ Помилка годування!"
             else:
-                time_left = 43200 - (now - hryak['last_feed'])
+                time_left = feed_cd_of(hryak) - (now - hryak['last_feed'])
                 if time_left <= 0:
                     # Годуємо хряка
                     result, error = feed_hryak(user_id, chat_id)
@@ -2441,7 +2472,7 @@ def menu_callback(call):
 
 Вага: {result['old_weight']} → {result['new_weight']} кг ({text_change})
 Всього нагодовано: {result['feed_count']} разів
-💰 Нагорода: +5 монет, +2 XP
+💰 Нагорода: +5 монет, +2 XP{wallet_line(result)}
 
 🐷 {hryak_name}"""
                         
@@ -2472,7 +2503,7 @@ def menu_callback(call):
             if hryak['last_feed'] == 0:
                 feed_status = "✅ Можна годувати!"
             else:
-                time_left = 43200 - (now - hryak['last_feed'])
+                time_left = feed_cd_of(hryak) - (now - hryak['last_feed'])
                 if time_left <= 0:
                     feed_status = "✅ Можна годувати!"
                 else:
@@ -3307,6 +3338,128 @@ def _invite_text(user_id):
             f"✅ З нагородою: {rewarded}")
 
 
+# ---------- ⬆️ Прокачка хряка (/upgrade) ----------
+
+UPG_MAX_TOTAL = sum(u['max'] for u in upgrades.UPGRADES.values())
+
+
+def upgrade_menu(user_id, chat_id):
+    """Текст (HTML) і кнопки меню прокачки. (None, None), якщо хряка в цьому чаті немає."""
+    hryak = get_hryak(user_id, chat_id)
+    if not hryak:
+        return None, None
+    levels = upgrades.get_levels(user_id, chat_id)
+    total, title = upgrades.tier_of(levels)
+    cur = get_user_currency(user_id, chat_id)
+    coins = cur['coins'] if cur else 0
+    name = no_translate(_html_escape(str(hryak.get('name') or '')))
+    lines = [
+        f"⬆️ <b>Прокачка хряка</b> {name}",
+        f"{title} · рівнів: {total}/{UPG_MAX_TOTAL}",
+        f"💰 Баланс: {coins} монет",
+        "",
+    ]
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    buttons = []
+    for uid in upgrades.ORDER:
+        u = upgrades.UPGRADES[uid]
+        lv = levels.get(uid, 0)
+        price = upgrades.next_price(uid, lv)
+        lines.append(f"{u['emoji']} <b>{u['name']}</b> {lv}/{u['max']}: {upgrades.effect_text(uid, lv)}")
+        if price is None:
+            lines.append("      ✅ максимум")
+        else:
+            mark = "" if coins >= price else " 🔒"
+            lines.append(f"      ➡️ {upgrades.effect_text(uid, lv + 1)} · {price} 💰{mark}")
+            buttons.append(types.InlineKeyboardButton(
+                f"{u['emoji']} {u['name']} · {price}", callback_data=f"upg_{uid}_{user_id}"))
+    lines += ["", "Тисни кнопку, щоб купити рівень. Прокачка своя для хряка в кожному чаті."]
+    if buttons:
+        markup.add(*buttons)
+    return "\n".join(lines), markup
+
+
+UPG_RESULT = {
+    'max': "✅ Це вже максимальний рівень.",
+    'no_coins': "💸 Не вистачає монет.",
+    'error': "❌ Не вийшло, монети повернуто. Спробуй ще раз.",
+}
+
+
+def _buy_upgrade(user_id, chat_id, upg_id):
+    """Купує рівень. Повертає (код, текст для гравця)."""
+    code, level, price = upgrades.buy(
+        user_id, chat_id, upg_id, spend_coins,
+        lambda u, c, p: add_coins(u, c, p, apply_skin_bonus=False))
+    if code == 'ok':
+        u = upgrades.UPGRADES[upg_id]
+        return code, f"⬆️ {u['emoji']} {u['name']} → рівень {level}: {upgrades.effect_text(upg_id, level)} (-{price} 💰)"
+    if code == 'no_coins':
+        return code, f"💸 Не вистачає монет: треба {price}."
+    return code, UPG_RESULT.get(code, UPG_RESULT['error'])
+
+
+@bot.message_handler(commands=['upgrade', 'upgrades', 'prokachka'])
+def upgrade_cmd(message):
+    try:
+        user_id = message.from_user.id
+        chat_id = message.chat.id
+        parts = (message.text or '').split(maxsplit=1)
+        if len(parts) > 1:
+            upg_id = upgrades.ALIASES.get(parts[1].strip().lower())
+            if not upg_id:
+                bot.reply_to(message, "🤔 Такої прокачки немає. Напиши /upgrade, щоб побачити список.")
+                return
+            if not get_hryak(user_id, chat_id):
+                bot.reply_to(message, "🐷 У тебе ще немає хряка в цьому чаті. Напиши /grow!")
+                return
+            _, msg = _buy_upgrade(user_id, chat_id, upg_id)
+            bot.reply_to(message, msg)
+        text, markup = upgrade_menu(user_id, chat_id)
+        if text is None:
+            bot.reply_to(message, "🐷 У тебе ще немає хряка в цьому чаті. Напиши /grow!")
+            return
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
+    except Exception as e:
+        logger.error(f"❌ /upgrade: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Прокачка зараз недоступна, спробуй пізніше.")
+
+
+@bot.callback_query_handler(func=lambda call: (call.data or '').startswith('upg_'))
+def upgrade_callback(call):
+    try:
+        _, upg_id, owner = call.data.rsplit('_', 2)
+        owner = int(owner)
+    except (ValueError, AttributeError):
+        bot.answer_callback_query(call.id)
+        return
+    if call.from_user.id != owner:
+        bot.answer_callback_query(call.id, "🐷 Це не твій хряк. Напиши /upgrade, щоб прокачати свого.",
+                                  show_alert=True)
+        return
+    if upg_id not in upgrades.UPGRADES:
+        bot.answer_callback_query(call.id)
+        return
+    chat_id = call.message.chat.id
+    try:
+        code, msg = _buy_upgrade(owner, chat_id, upg_id)
+        bot.answer_callback_query(call.id, msg, show_alert=(code != 'ok'))
+        if code == 'ok':
+            text, markup = upgrade_menu(owner, chat_id)
+            if text:
+                try:
+                    bot.edit_message_text(text, chat_id, call.message.message_id,
+                                          parse_mode="HTML", reply_markup=markup)
+                except Exception as e:
+                    logger.warning(f"⚠️ /upgrade: не вдалося оновити меню: {str(e)[:120]}")
+    except Exception as e:
+        logger.error(f"❌ upgrade_callback: {e}", exc_info=True)
+        try:
+            bot.answer_callback_query(call.id, "❌ Не вийшло, спробуй ще раз.")
+        except Exception:
+            pass
+
+
 @bot.message_handler(commands=['invite'])
 def invite_cmd(message):
     try:
@@ -3378,6 +3531,7 @@ HELP_SECTIONS = [
         ('hryaketop', "Топ хряків чату"), ('globaltop', "Глобальний топ хряків"),
         ('achievements', "Досягнення"), ('mystats', "Моя статистика"),
         ('duel', "Дуель хряків"), ('duelteambattle', "Командна дуель"),
+        ('upgrade', "Прокачка хряка"),
     ]),
     ('eco', "💰 Економіка", [
         ('balance', "Баланс монет і XP"), ('daily', "Щоденний бонус"),
@@ -11836,6 +11990,7 @@ logger.info("=" * 50)
 init_db()
 ensure_big_update_tables()
 referrals.init_table()
+upgrades.init_table()
 load_from_db(hryaky_data, stats_data, warns_data, spam_data, manual_users)
 
 # Встановлюємо кнопку меню для всіх нових чатів
@@ -12197,7 +12352,7 @@ def api_get_user():
         can_feed = False
         if hryak:
             now = time.time()
-            if hryak['last_feed'] == 0 or (now - hryak['last_feed']) >= 43200:
+            if hryak['last_feed'] == 0 or (now - hryak['last_feed']) >= feed_cd_of(hryak):
                 can_feed = True
 
         return jsonify({
@@ -13737,7 +13892,7 @@ def run_bot_with_retry():
     Thread(target=visuals.warmup, daemon=True).start()  # 🖼 прогрів картинок + час малювання в лог
 
     # 🔔 Нагадування про годування хряка
-    feed_reminders.start(bot, get_hryak, _set_thread_lang)
+    feed_reminders.start(bot, get_hryak, _set_thread_lang, cooldown=feed_cd_of)
 
     # ⚔️ Війни гільдій закінчуються самі; 🎄 подарунки новорічного івенту
     start_background_jobs()
@@ -13929,7 +14084,7 @@ def query_feed_inline(inline_query):
         text = "❌ Спочатку отримай хряка командою /grow!"
     else:
         now = time.time()
-        time_left = 43200 - (now - hryak['last_feed'])
+        time_left = feed_cd_of(hryak) - (now - hryak['last_feed'])
         if time_left <= 0:
             text = f"""🍽️ **Можна годувати!**
 
@@ -13975,7 +14130,7 @@ def query_my_inline(inline_query):
         text = "❌ У тебе немає хряка! Напиши /grow"
     else:
         now = time.time()
-        time_left = 43200 - (now - hryak['last_feed'])
+        time_left = feed_cd_of(hryak) - (now - hryak['last_feed'])
         if time_left <= 0:
             feed_status = "✅ Можна годувати!"
         else:
