@@ -892,19 +892,19 @@ def init_db():
             INSERT INTO seasonal_events (name, event_type, start_date, end_date, is_active, special_reward_coins, special_reward_xp, description)
             SELECT '🎄 Різдвяний Івент', 'christmas', %s, %s, FALSE, 100, 50, 'Збері 10 сніжинок та отримай нагороду!'
             WHERE NOT EXISTS (SELECT 1 FROM seasonal_events WHERE name = '🎄 Різдвяний Івент')
-        ''', (now - 86400*30, now - 86400*23))  # Різдво (минуле)
+        ''', seasonal_window('christmas', now))  # Різдво: 20 грудня – 7 січня
         
         cursor.execute('''
             INSERT INTO seasonal_events (name, event_type, start_date, end_date, is_active, special_reward_coins, special_reward_xp, description)
             SELECT '🎃 Хелловін 2026', 'halloween', %s, %s, FALSE, 150, 75, 'Переможи 5 гарбузів-босів!'
             WHERE NOT EXISTS (SELECT 1 FROM seasonal_events WHERE name = '🎃 Хелловін 2026')
-        ''', (now - 86400*60, now - 86400*53))  # Хелловін (минуле)
+        ''', seasonal_window('halloween', now))  # Хелловін: 24 жовтня – 1 листопада
         
         cursor.execute('''
             INSERT INTO seasonal_events (name, event_type, start_date, end_date, is_active, special_reward_coins, special_reward_xp, description)
             SELECT '🐰 Великодній Івент', 'easter', %s, %s, TRUE, 80, 40, 'Знайди 20 великодніх яєць!'
             WHERE NOT EXISTS (SELECT 1 FROM seasonal_events WHERE name = '🐰 Великодній Івент')
-        ''', (now, now + 86400*14))  # Великдень (активний 14 днів)
+        ''', seasonal_window('easter', now))  # Великдень: тиждень до і тиждень після
         
         logger.info("✅ Сезонні івенти додано")
 
@@ -4833,8 +4833,99 @@ def get_child_power(child_id, chat_id):
 # ФУНКЦІЇ ДЛЯ СЕЗОННИХ ІВЕНТІВ
 # ============================================
 
+# Дати сезонних івентів рахуються щороку автоматично (час Києва).
+# Великдень — православний (як святкують в Україні), Різдво — 25 грудня.
+_EVENT_DATES_SYNCED_AT = 0
+
+
+def _kyiv_ts(year, month, day):
+    """Unix-час для 00:00 за Києвом у вказаний день."""
+    from datetime import datetime, timezone, timedelta
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo('Europe/Kiev')
+    except Exception:
+        tz = timezone(timedelta(hours=2))
+    return int(datetime(year, month, day, tzinfo=tz).timestamp())
+
+
+def orthodox_easter(year):
+    """Дата православного Великодня (григоріанський календар), 1900–2099."""
+    from datetime import date, timedelta
+    a, b, c = year % 4, year % 7, year % 19
+    d = (19 * c + 15) % 30
+    e = (2 * a + 4 * b - d + 34) % 7
+    month = (d + e + 114) // 31
+    day = (d + e + 114) % 31 + 1
+    return date(year, month, day) + timedelta(days=13)
+
+
+def seasonal_window_for_year(event_type, year):
+    """(start, end) івенту для року year або None для невідомого типу."""
+    from datetime import timedelta
+    if event_type == 'easter':
+        easter = orthodox_easter(year)
+        start, end = easter - timedelta(days=7), easter + timedelta(days=8)
+        return _kyiv_ts(start.year, start.month, start.day), _kyiv_ts(end.year, end.month, end.day)
+    if event_type == 'christmas':
+        return _kyiv_ts(year, 12, 20), _kyiv_ts(year + 1, 1, 8)
+    if event_type == 'halloween':
+        return _kyiv_ts(year, 10, 24), _kyiv_ts(year, 11, 2)
+    return None
+
+
+def seasonal_window(event_type, now=None):
+    """Поточне вікно івенту, а якщо він зараз не йде — найближче наступне."""
+    from datetime import datetime, timezone
+    now = int(now or time.time())
+    year = datetime.fromtimestamp(now, timezone.utc).year
+    windows = [w for w in (seasonal_window_for_year(event_type, y) for y in (year - 1, year, year + 1)) if w]
+    for start, end in windows:
+        if start <= now < end:
+            return start, end
+    upcoming = [w for w in windows if w[0] > now]
+    return min(upcoming) if upcoming else None
+
+
+def sync_seasonal_event_dates(force=False):
+    """Ставить правильні дати сезонним івентам (не частіше разу на годину)."""
+    global _EVENT_DATES_SYNCED_AT
+    now = int(time.time())
+    if not force and now - _EVENT_DATES_SYNCED_AT < 3600:
+        return
+    _EVENT_DATES_SYNCED_AT = now
+    conn = get_connection()
+    if not conn:
+        return
+    cursor = conn.cursor()
+    try:
+        cursor.execute('SELECT id, event_type, start_date, end_date, is_active FROM seasonal_events')
+        for event_id, event_type, start_date, end_date, is_active in cursor.fetchall():
+            window = seasonal_window(event_type, now)
+            if not window:
+                continue
+            if (int(start_date or 0), int(end_date or 0), bool(is_active)) == (window[0], window[1], True):
+                continue
+            old_end = int(end_date or 0)
+            # Минулий сезон закінчився — новий сезон починається з нуля
+            if old_end and old_end <= now and window[0] >= old_end:
+                cursor.execute('DELETE FROM event_participation WHERE event_id = %s', (event_id,))
+            cursor.execute(
+                'UPDATE seasonal_events SET start_date = %s, end_date = %s, is_active = TRUE WHERE id = %s',
+                (window[0], window[1], event_id))
+            logger.info(f"📅 Івент {event_type} (ID {event_id}): нові дати {window[0]}–{window[1]}")
+        conn.commit()
+    except Exception as e:
+        logger.error(f"❌ Помилка оновлення дат івентів: {e}")
+        conn.rollback()
+    finally:
+        cursor.close()
+        conn.close()
+
+
 def get_active_events():
     """Отримує активні івенти"""
+    sync_seasonal_event_dates()
     conn = get_connection()
     if not conn:
         return []
@@ -4871,6 +4962,7 @@ def get_active_events():
 
 def get_all_events():
     """Отримує всі івенти (тільки унікальні за назвою)"""
+    sync_seasonal_event_dates()
     conn = get_connection()
     if not conn:
         return []

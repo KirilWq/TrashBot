@@ -956,6 +956,9 @@ def feed_hryak_cmd(message):
         # 🐰 ІВЕНТ: Великдень - годування = пошук яєць
         add_event_progress(user_id, chat_id, 'easter', 1)
         check_event_random_drop(user_id, chat_id, 'easter', 'годування хряка')
+        # 🎄 ІВЕНТ: Різдво - ті самі дії дають сніжинки
+        add_event_progress(user_id, chat_id, 'christmas', 1)
+        check_event_random_drop(user_id, chat_id, 'christmas', 'годування хряка')
 
         bot.reply_to(message, text, parse_mode="Markdown")
         logger.info(f"✅ /feed успішно для {user_id}")
@@ -1461,6 +1464,9 @@ def duel_accept_callback(call):
         # 🐰 ІВЕНТ: Великдень - перемога в дуелі = прогрес
         add_event_progress(winner_user_id, chat_id, 'easter', 1)
         check_event_random_drop(winner_user_id, chat_id, 'easter', 'дуелі хряків')
+        # 🎄 ІВЕНТ: Різдво - ті самі дії дають сніжинки
+        add_event_progress(winner_user_id, chat_id, 'christmas', 1)
+        check_event_random_drop(winner_user_id, chat_id, 'christmas', 'дуелі хряків')
 
     # Редагуємо повідомлення з дуеллю
     bot.edit_message_text(
@@ -4925,6 +4931,9 @@ def accept_trade_cmd(message):
             # 🐰 ІВЕНТ: Великдень - прийняття трейду = прогрес
             add_event_progress(receiver_id, chat_id, 'easter', 2)
             check_event_random_drop(receiver_id, chat_id, 'easter', 'трейду')
+            # 🎄 ІВЕНТ: Різдво - ті самі дії дають сніжинки
+            add_event_progress(receiver_id, chat_id, 'christmas', 2)
+            check_event_random_drop(receiver_id, chat_id, 'christmas', 'трейду')
         else:
             bot.reply_to(message, "❌ Помилка прийняття трейду! Перевірте баланс.")
     except Exception as e:
@@ -5083,6 +5092,9 @@ def quiz_callback(call):
             # 🐰 ІВЕНТ: Великдень - правильна відповідь = прогрес
             add_event_progress(user_id, chat_id, 'easter', 1)
             check_event_random_drop(user_id, chat_id, 'easter', 'відповіді на квіз')
+            # 🎄 ІВЕНТ: Різдво - ті самі дії дають сніжинки
+            add_event_progress(user_id, chat_id, 'christmas', 1)
+            check_event_random_drop(user_id, chat_id, 'christmas', 'відповіді на квіз')
 
             text = f"""✅ **ПРАВИЛЬНО!**
 
