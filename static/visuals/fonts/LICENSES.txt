@@ -1,0 +1,7 @@
+Fonts used to draw TrashBot picture cards.
+
+Inter (Inter-*.otf) - Copyright 2016-2023 The Inter Project Authors, https://github.com/rsms/inter
+Licensed under the SIL Open Font License 1.1: https://openfontlicense.org
+
+Noto Color Emoji (NotoColorEmoji.ttf) - Copyright Google LLC, https://github.com/googlefonts/noto-emoji
+Font licensed under the SIL Open Font License 1.1: https://openfontlicense.org

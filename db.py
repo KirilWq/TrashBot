@@ -60,6 +60,16 @@ def init_db():
         ''')
         logger.info("✅ Таблиця hryaky створена")
 
+        # Історія ваги хряка по днях (для графіка на картці /my)
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS pig_weight_log (
+                key TEXT,
+                day TEXT,
+                weight BIGINT,
+                PRIMARY KEY (key, day)
+            )
+        ''')
+
         # Таблиця статистики
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS stats (
@@ -1042,6 +1052,79 @@ def save_hryak_to_db(key, hryak):
     except Exception as e:
         logger.error(f"❌ Помилка збереження хряка: {e}")
         conn.rollback()
+        cursor.close()
+        conn.close()
+        return
+
+    # Вага за сьогодні для графіка (окремо: збій тут не заважає збереженню хряка)
+    try:
+        _log_weight(cursor, key, int(hryak['weight']))
+        conn.commit()
+    except Exception as e:
+        logger.warning(f"⚠️ Не вдалося записати вагу в історію: {e}")
+        conn.rollback()
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def _kyiv_day(offset_days=0):
+    from datetime import datetime, timedelta
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo('Europe/Kiev'))
+    except Exception:
+        now = datetime.utcnow() + timedelta(hours=2)
+    return (now - timedelta(days=offset_days)).strftime('%Y-%m-%d')
+
+
+def _log_weight(cursor, key, weight):
+    cursor.execute('''
+        INSERT INTO pig_weight_log (key, day, weight) VALUES (%s, %s, %s)
+        ON CONFLICT (key, day) DO UPDATE SET weight = EXCLUDED.weight
+    ''', (key, _kyiv_day(), weight))
+    if random.random() < 0.05:
+        cursor.execute('DELETE FROM pig_weight_log WHERE key = %s AND day < %s', (key, _kyiv_day(60)))
+
+
+def get_weight_history(key, days=14):
+    """Вага хряка по днях (від старих до нових), до days останніх днів."""
+    conn = get_connection()
+    if not conn:
+        return []
+    cursor = conn.cursor()
+    try:
+        cursor.execute('''
+            SELECT weight FROM (
+                SELECT day, weight FROM pig_weight_log WHERE key = %s ORDER BY day DESC LIMIT %s
+            ) t ORDER BY day
+        ''', (key, days))
+        return [int(r[0]) for r in cursor.fetchall()]
+    except Exception as e:
+        logger.warning(f"⚠️ Не вдалося прочитати історію ваги: {e}")
+        conn.rollback()
+        return []
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def get_pig_rank(chat_id, weight):
+    """Місце хряка в чаті за вагою: (місце, усього хряків)."""
+    conn = get_connection()
+    if not conn:
+        return None, None
+    cursor = conn.cursor()
+    try:
+        cursor.execute('''
+            SELECT COUNT(*) FILTER (WHERE weight > %s), COUNT(*) FROM hryaky WHERE chat_id = %s
+        ''', (int(weight), int(chat_id)))
+        greater, total = cursor.fetchone()
+        return int(greater) + 1, int(total)
+    except Exception as e:
+        logger.warning(f"⚠️ Не вдалося порахувати місце хряка: {e}")
+        conn.rollback()
+        return None, None
     finally:
         cursor.close()
         conn.close()

@@ -206,6 +206,8 @@ bot = telebot.TeleBot(BOT_TOKEN, threaded=True, exception_handler=_KeepPollingEx
 import i18n
 import feed_reminders
 import feed_events
+import visuals
+from db import get_weight_history, get_pig_rank
 from i18n import no_translate
 i18n.install(bot)
 
@@ -1047,8 +1049,7 @@ def my_hryak(message):
                 minutes = int((time_left % 3600) / 60)
                 feed_status = f"⏳ Ще {hours} год {minutes} хв"
 
-        # Екрануємо спеціальні символи в імені
-        hryak_name = hryak['name'].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
+        hryak_name = no_translate(hryak['name'])
 
         text = f"""🐷 {hryak_name}
 
@@ -1060,10 +1061,53 @@ def my_hryak(message):
 /feed - нагодувати (раз на 12 год)
 /name - змінити ім'я"""
 
+        # 🖼 Картка хряка картинкою; якщо не вийде, шлемо текст як раніше
+        if send_pig_card(message, hryak, feed_status):
+            return
         bot.reply_to(message, text)
     except Exception as e:
         logger.error(f"❌ Помилка /my: {e}", exc_info=True)
         bot.reply_to(message, f"❌ Помилка: {e}")
+
+
+def _owner_label(user):
+    if getattr(user, 'username', None):
+        return f"@{user.username}"
+    return ' '.join(x for x in (user.first_name, user.last_name) if x) or ''
+
+
+def send_pig_card(message, hryak, feed_status):
+    """🖼 Картка хряка для /my. True, якщо картинку відправлено."""
+    chat_id = message.chat.id
+    user_id = message.from_user.id
+    try:
+        key = f"{chat_id}_{user_id}"
+        stats = get_user_stats(user_id, chat_id) or {}
+        skin = get_user_equipped_skin(user_id, chat_id)
+        rank, total = get_pig_rank(chat_id, hryak['weight'])
+        history = get_weight_history(key)
+        if not history or history[-1] != int(hryak['weight']):
+            history = (history or []) + [int(hryak['weight'])]
+        feed_ready = feed_status.startswith('✅')
+        data = dict(
+            name=hryak['name'], owner=_owner_label(message.from_user),
+            chat=message.chat.title if message.chat.type != 'private' else '',
+            rank=rank if total and total > 1 else None, total=total,
+            weight=int(hryak['weight']), max_weight=int(hryak['max_weight']), feed_count=int(hryak['feed_count']),
+            duels_won=int(stats.get('duels_won', 0)), duels_lost=int(stats.get('duels_lost', 0)),
+            skin_key=skin['name'] if skin else None, skin_name=skin['display_name'] if skin else None,
+            skin_icon=skin['icon'] if skin else None,
+            feed_ready=feed_ready, feed_left=feed_status.replace('⏳ Ще ', ''),
+            history=history,
+        )
+        caption = (f"🐷 {no_translate(hryak['name'])}\n"
+                   f"⚖️ {hryak['weight']} кг · 🕐 {feed_status}\n\n"
+                   "/feed - нагодувати (раз на 12 год)\n/name - змінити ім'я")
+        markup = None if feed_ready else feed_reminders.markup()
+        return visuals.send_card(bot, message, 'pig', data, caption, markup) is not None
+    except Exception as e:
+        logger.error(f"❌ Картка хряка не вдалася: {e}", exc_info=True)
+        return False
 
 
 @bot.message_handler(commands=['name'])
@@ -7655,12 +7699,35 @@ XP гільдії: +{amount}""")
 # ГІЛЬДІЙНІ ВІЙНИ - КОМАНДИ
 # ============================================
 
+def send_territory_map(message, territories):
+    """🖼 Карта територій картинкою для /guild_territories. True, якщо відправлено."""
+    try:
+        wars = []
+        for w in get_active_wars() or []:
+            if w.get('territory_id'):
+                wars.append((w['territory_id'], int(w.get('attacker_score') or 0), int(w.get('defender_score') or 0)))
+        points, hidden = visuals.map_layout(territories, wars)
+        data = dict(points=points, wars=wars, hidden=hidden)
+        caption = ("🗺️ Карта територій\n\n"
+                   "/guild_capture <назва> - захопити територію\n"
+                   "/guild_income - зібрати дохід\n"
+                   "/guild_war_status - війни гільдії")
+        return visuals.send_card(bot, message, 'map', data, caption) is not None
+    except Exception as e:
+        logger.error(f"❌ Карта територій не вдалася: {e}", exc_info=True)
+        return False
+
+
 @bot.message_handler(commands=['guild_territories'])
 def guild_territories_cmd(message):
     """Показати всі території"""
     try:
         territories = get_all_territories()
-        
+
+        # 🖼 Карта картинкою; якщо не вийде, нижче — текст як раніше
+        if send_territory_map(message, territories):
+            return
+
         if not territories:
             bot.reply_to(message, "🗺️ **КАРТА ТЕРИТОРІЙ**\n\nНемає захоплених територій!\n\nЗахопи першу територію: /guild_capture <назва>")
             return
@@ -11143,6 +11210,11 @@ def event_progress_cmd(message):
     user_id = message.from_user.id
 
     try:
+        # 🎄 Новорічний івент — картинкою з драбиною нагород
+        event = christmas_event()
+        if event and send_ny_card(message, event):
+            return
+
         events = get_all_events()
         now = int(time.time())
 
@@ -11254,6 +11326,67 @@ def ny_claim(user_id, chat_id, event):
                 buy_skin(user_id, chat_id, skin['id'])
         got.append(label)
     return got
+
+
+def _ny_card_data(user_id, chat, player, event):
+    progress = get_user_event_progress(user_id, event['id'])
+    flakes = int(progress['progress']) if progress else 0
+    claimed = ny_claimed_tiers(user_id, event, progress)
+    tiers = []
+    for i, (need, _, _, label) in enumerate(NY_LADDER):
+        state = 'claimed' if i in claimed else ('ready' if flakes >= need else 'locked')
+        tiers.append((need, label, state))
+    from datetime import datetime
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo('Europe/Kiev')
+    except Exception:
+        tz = None
+    period = (f"{datetime.fromtimestamp(event['start_date'], tz):%d.%m} – "
+              f"{datetime.fromtimestamp(event['end_date'], tz):%d.%m}")
+    days_left = max(0, -(-(int(event['end_date']) - int(time.time())) // 86400))
+    return dict(player=player, chat=chat, flakes=flakes, days_left=days_left, period=period, tiers=tiers)
+
+
+def send_ny_card(message, event):
+    """🖼 Новорічна драбина картинкою для /eventprogress. True, якщо відправлено."""
+    try:
+        user = message.from_user
+        name = ' '.join(x for x in (user.first_name, user.last_name) if x) or (f"@{user.username}" if user.username else '')
+        hryak = get_hryak(user.id, message.chat.id)
+        player = hryak['name'] if hryak else name
+        chat = message.chat.title if message.chat.type != 'private' else name if hryak else ''
+        data = _ny_card_data(user.id, chat, player, event)
+        ready = any(s == 'ready' for _, _, s in data['tiers'])
+        caption = (f"❄️ Твої сніжинки: {data['flakes']}\n"
+                   "Сніжинки дають: /feed, /daily, вікторина, атака на боса, подарунки.\n"
+                   f"Забрати: /eventsclaim {event['id']}")
+        markup = None
+        if ready:
+            markup = types.InlineKeyboardMarkup()
+            markup.add(types.InlineKeyboardButton("🎁 Забрати мої нагороди", callback_data="nyclaim"))
+        return visuals.send_card(bot, message, 'ny', data, caption, markup) is not None
+    except Exception as e:
+        logger.error(f"❌ Картка івенту не вдалася: {e}", exc_info=True)
+        return False
+
+
+@bot.callback_query_handler(func=lambda call: call.data == 'nyclaim')
+def ny_claim_callback(call):
+    """🎁 Кнопка «Забрати мої нагороди» під картинкою івенту — забирає нагороди того, хто натиснув."""
+    try:
+        event = christmas_event()
+        if not event:
+            bot.answer_callback_query(call.id, "❄️ Новорічний івент уже закінчився.", show_alert=True)
+            return
+        got = ny_claim(call.from_user.id, call.message.chat.id, event)
+        if got:
+            bot.answer_callback_query(call.id, "🎉 Нагороди отримано:\n" + '\n'.join(f"• {g}" for g in got), show_alert=True)
+        else:
+            bot.answer_callback_query(call.id, "❄️ Поки нічого забрати.", show_alert=True)
+    except Exception as e:
+        logger.error(f"❌ nyclaim: {e}", exc_info=True)
+        bot.answer_callback_query(call.id, "❌ Не вдалося, спробуй /eventsclaim", show_alert=True)
 
 
 def ny_gift_job():
@@ -13421,6 +13554,7 @@ def run_bot_with_retry():
     
     # 🐷 Свинячі гіфки: перевірка джерел і щоденна свиня
     pigs.start(bot, _pig_translate)
+    Thread(target=visuals.warmup, daemon=True).start()  # 🖼 прогрів картинок + час малювання в лог
 
     # 🔔 Нагадування про годування хряка
     feed_reminders.start(bot, get_hryak, _set_thread_lang)
