@@ -8167,21 +8167,38 @@ def add_hryak_weight(key, delta, need=None):
         conn.close()
 
 
-def claim_daily_bonus(user_id, chat_id, now=None, day=86400):
-    """Атомарно забирає /daily. Повертає (True, стрік) або (False, секунд_залишилось)."""
+def claim_daily_bonus(user_id, chat_id, now=None, day=86400, with_freeze=False):
+    """Атомарно забирає /daily. Повертає (True, стрік) або (False, секунд_залишилось).
+    Пропуск одного дня рятує «вихідний»: раз на тиждень, якщо стрік уже 3+.
+    З with_freeze=True при успіху повертає (True, стрік, чи_використано_вихідний)."""
     now = int(now or time.time())
     row = _q('''
-        INSERT INTO daily_bonus (user_id, chat_id, last_claim, streak) VALUES (%s, %s, %s, 1)
+        INSERT INTO daily_bonus (user_id, chat_id, last_claim, streak, freeze_used_at) VALUES (%s, %s, %s, 1, 0)
         ON CONFLICT (user_id, chat_id) DO UPDATE SET
-            streak = CASE WHEN COALESCE(daily_bonus.last_claim, 0) > %s THEN daily_bonus.streak + 1 ELSE 1 END,
+            streak = CASE
+                WHEN COALESCE(daily_bonus.last_claim, 0) > %s THEN daily_bonus.streak + 1
+                WHEN COALESCE(daily_bonus.last_claim, 0) > %s AND daily_bonus.streak >= 3
+                     AND COALESCE(daily_bonus.freeze_used_at, 0) <= %s THEN daily_bonus.streak + 1
+                ELSE 1 END,
+            freeze_used_at = CASE
+                WHEN COALESCE(daily_bonus.last_claim, 0) <= %s AND COALESCE(daily_bonus.last_claim, 0) > %s
+                     AND daily_bonus.streak >= 3 AND COALESCE(daily_bonus.freeze_used_at, 0) <= %s THEN %s
+                ELSE COALESCE(daily_bonus.freeze_used_at, 0) END,
             last_claim = EXCLUDED.last_claim
         WHERE COALESCE(daily_bonus.last_claim, 0) <= %s
-        RETURNING streak
-    ''', (user_id, chat_id, now, now - 2 * day, now - day), fetch='one')
+        RETURNING streak, freeze_used_at = %s
+    ''', (user_id, chat_id, now,
+          now - 2 * day, now - 3 * day, now - 7 * day,
+          now - 2 * day, now - 3 * day, now - 7 * day, now,
+          now - day, now), fetch='one')
     if row is not None:
+        if with_freeze:
+            return True, int(row[0]), bool(row[1])
         return True, int(row[0])
     last = _q('SELECT last_claim FROM daily_bonus WHERE user_id = %s AND chat_id = %s', (user_id, chat_id), fetch='one')
     left = day - (now - int(last[0] or 0)) if last else 0
+    if with_freeze:
+        return False, max(1, left), False
     return False, max(1, left)
 
 
@@ -8283,3 +8300,119 @@ def advent_count(user_id, since_day, until_day):
 def advent_opened_today(user_id, day):
     row = _q('SELECT gift FROM advent_opened WHERE user_id = %s AND day = %s', (user_id, day), fetch='one')
     return row[0] if row else None
+
+
+# ============================================
+# ТРЕТЄ ОНОВЛЕННЯ
+# ============================================
+
+def ensure_update3_tables():
+    """Нові таблиці й стовпці третього оновлення (лише додаються, наявні дані не чіпаються)."""
+    conn = get_connection()
+    if not conn:
+        return
+    cursor = conn.cursor()
+    try:
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS chat_settings (
+                chat_id BIGINT, key TEXT, value BOOLEAN,
+                PRIMARY KEY (chat_id, key)
+            )
+        ''')
+        cursor.execute('ALTER TABLE user_currencies ADD COLUMN IF NOT EXISTS rewarded_level BIGINT')
+        cursor.execute('ALTER TABLE daily_bonus ADD COLUMN IF NOT EXISTS freeze_used_at BIGINT DEFAULT 0')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS snowball_throws (
+                user_id BIGINT, day TEXT, throws INTEGER DEFAULT 0, hits INTEGER DEFAULT 0,
+                PRIMARY KEY (user_id, day)
+            )
+        ''')
+        conn.commit()
+        logger.info("✅ Таблиці третього оновлення готові")
+    except Exception as e:
+        logger.error(f"❌ ensure_update3_tables: {e}")
+        conn.rollback()
+    finally:
+        cursor.close()
+        conn.close()
+
+
+_chat_settings_cache = {}
+
+
+def chat_setting(chat_id, key, default=True):
+    """Налаштування чату (/settings). Кеш на 60 с, щоб не ходити в базу на кожну команду."""
+    now = time.time()
+    ck = (int(chat_id), key)
+    hit = _chat_settings_cache.get(ck)
+    if hit and now - hit[1] < 60:
+        return hit[0]
+    row = _q('SELECT value FROM chat_settings WHERE chat_id = %s AND key = %s', (int(chat_id), key), fetch='one')
+    value = default if row is None or row[0] is None else bool(row[0])
+    _chat_settings_cache[ck] = (value, now)
+    return value
+
+
+def set_chat_setting(chat_id, key, value):
+    _q('''
+        INSERT INTO chat_settings (chat_id, key, value) VALUES (%s, %s, %s)
+        ON CONFLICT (chat_id, key) DO UPDATE SET value = EXCLUDED.value
+    ''', (int(chat_id), key, bool(value)))
+    _chat_settings_cache[(int(chat_id), key)] = (bool(value), time.time())
+
+
+def boss_active_raiders(days=7):
+    """Скільки різних гравців били босів за останні дні."""
+    since = int(time.time()) - days * 86400
+    row = _q('SELECT COUNT(DISTINCT user_id) FROM boss_battle_participants WHERE joined_at >= %s',
+             (since,), fetch='one')
+    return int(row[0]) if row and row[0] else 0
+
+
+def boss_participant_chats(boss_id):
+    """chat_id усіх чатів, звідки били цього боса."""
+    rows = _q('SELECT DISTINCT chat_id FROM boss_battle_participants WHERE boss_id = %s AND chat_id IS NOT NULL',
+              (boss_id,), fetch='all')
+    return [int(r[0]) for r in (rows or []) if r[0]]
+
+
+def get_quiz_history(user_id, chat_id):
+    """Усі відповіді гравця у квізі: {question_id: (correct, answered_at)}."""
+    rows = _q('SELECT question_id, correct, answered_at FROM quiz_progress WHERE user_id = %s AND chat_id = %s',
+              (user_id, chat_id), fetch='all')
+    return {int(r[0]): (bool(r[1]), int(r[2] or 0)) for r in (rows or [])}
+
+
+def claim_level_rewards(user_id, chat_id):
+    """Атомарно забирає ще не нагороджені рівні. Повертає (від_рівня, до_рівня) або None.
+    Хто ще не мав нагород (rewarded_level порожній), отримує їх за вже набрані рівні один раз."""
+    row = _q('''
+        WITH o AS (
+            SELECT user_id, chat_id, COALESCE(rewarded_level, 1) AS old
+            FROM user_currencies WHERE user_id = %s AND chat_id = %s FOR UPDATE
+        )
+        UPDATE user_currencies u SET rewarded_level = u.level
+        FROM o WHERE u.user_id = o.user_id AND u.chat_id = o.chat_id AND o.old < u.level
+        RETURNING o.old, u.level
+    ''', (user_id, chat_id), fetch='one')
+    if not row:
+        return None
+    return int(row[0]) + 1, int(row[1])
+
+
+def snowball_throw(user_id, day, hit, max_throws=3, max_hits=2):
+    """Атомарний кидок сніжки. Повертає (кидків_сьогодні, чи_зараховано_влучання) або None, якщо кидки скінчились."""
+    _q('INSERT INTO snowball_throws (user_id, day, throws, hits) VALUES (%s, %s, 0, 0) ON CONFLICT DO NOTHING',
+       (user_id, day))
+    row = _q('''
+        UPDATE snowball_throws s SET
+            throws = s.throws + 1,
+            hits = s.hits + CASE WHEN %s AND s.hits < %s THEN 1 ELSE 0 END
+        FROM (SELECT user_id, day, hits AS old FROM snowball_throws
+              WHERE user_id = %s AND day = %s FOR UPDATE) o
+        WHERE s.user_id = o.user_id AND s.day = o.day AND s.throws < %s
+        RETURNING s.throws, s.hits, o.old
+    ''', (bool(hit), max_hits, user_id, day, max_throws), fetch='one')
+    if not row:
+        return None
+    return int(row[0]), int(row[1]) > int(row[2])
