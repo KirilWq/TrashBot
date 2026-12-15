@@ -8322,6 +8322,12 @@ def ensure_update3_tables():
         cursor.execute('ALTER TABLE user_currencies ADD COLUMN IF NOT EXISTS rewarded_level BIGINT')
         cursor.execute('ALTER TABLE daily_bonus ADD COLUMN IF NOT EXISTS freeze_used_at BIGINT DEFAULT 0')
         cursor.execute('''
+            CREATE TABLE IF NOT EXISTS user_achievements (
+                user_id BIGINT, chat_id BIGINT, ach_id TEXT, unlocked_at BIGINT DEFAULT 0,
+                PRIMARY KEY (user_id, chat_id, ach_id)
+            )
+        ''')
+        cursor.execute('''
             CREATE TABLE IF NOT EXISTS snowball_throws (
                 user_id BIGINT, day TEXT, throws INTEGER DEFAULT 0, hits INTEGER DEFAULT 0,
                 PRIMARY KEY (user_id, day)
@@ -8416,3 +8422,30 @@ def snowball_throw(user_id, day, hit, max_throws=3, max_hits=2):
     if not row:
         return None
     return int(row[0]), int(row[1]) > int(row[2])
+
+
+# ============================================
+# ДОСЯГНЕННЯ, ЩО ЗБЕРІГАЮТЬСЯ (15.12.2026)
+# ============================================
+
+def get_achievements(user_id, chat_id):
+    """Відкриті досягнення гравця в чаті: {ach_id: unlocked_at} (0 = відкрито до того, як їх почали зберігати)."""
+    rows = _q('SELECT ach_id, unlocked_at FROM user_achievements WHERE user_id = %s AND chat_id = %s',
+              (user_id, chat_id), fetch='all')
+    return {r[0]: int(r[1] or 0) for r in (rows or [])}
+
+
+def get_achievements_all_chats(user_id):
+    """Досягнення гравця в будь-якому чаті: {ach_id: unlocked_at} (найраніше)."""
+    rows = _q('SELECT ach_id, MIN(unlocked_at) FROM user_achievements WHERE user_id = %s GROUP BY ach_id',
+              (user_id,), fetch='all')
+    return {r[0]: int(r[1] or 0) for r in (rows or [])}
+
+
+def unlock_achievement(user_id, chat_id, ach_id, unlocked_at=None):
+    """True лише першого разу: так нагорода й оголошення приходять один раз."""
+    if unlocked_at is None:
+        unlocked_at = int(time.time())
+    n = _q('INSERT INTO user_achievements (user_id, chat_id, ach_id, unlocked_at) VALUES (%s, %s, %s, %s) '
+           'ON CONFLICT DO NOTHING', (user_id, chat_id, ach_id, unlocked_at), fetch='rowcount')
+    return bool(n)

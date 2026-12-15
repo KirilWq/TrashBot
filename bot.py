@@ -356,31 +356,169 @@ bot.enable_save_next_step_handlers()
 def _peak_weight(h):
     return max(h.get('max_weight') or 0, h.get('weight') or 0)
 
-# condition приймає 1-4 аргументи: хряк, статистика тр*хена, турнірів, гільдії
+# Досягнення зберігаються в таблиці user_achievements і видаються один раз (з нагородою й рядком у чат).
+# 'src' — звідки умова бере дані: h — хряк, t — турніри, g — гільдія, q — вікторина.
+# Досягнення без 'src' видаються в момент події (check_achievements(..., events=[...])).
+# 'reward' — (монети, XP).
 ACHIEVEMENTS = {
-    'oy': {'name': 'Ой... 😳', 'desc': 'Вперше схуднути',
-           'condition': lambda h: bool(h.get('has_lost_weight'))},
-    'monster': {'name': 'MONSTER GROW 🦖🌱', 'desc': 'Отримати +20 кг за раз',
-                'condition': lambda h: (h.get('max_gain') or 0) >= 20},
-    'kormilets': {'name': 'Кормилець року 🍽️🏆', 'desc': '5 разів по +20 кг',
-                  'condition': lambda h: (h.get('max_gains_20') or 0) >= 5},
-    'nova_nadiya': {'name': 'Нова надія 🌅', 'desc': 'Погодувати хряка 1-го числа',
-                    'condition': lambda h: bool(h.get('fed_on_1st'))},
-    'kamasutra': {'name': 'Камасутра 🧘‍♂️❤️', 'desc': 'Набрати 69 кг',
-                  'condition': lambda h: _peak_weight(h) >= 69},
-    'sotochka': {'name': 'Соточка 💯', 'desc': 'Набрати 100+ кг',
-                 'condition': lambda h: _peak_weight(h) >= 100},
-    'salo': {'name': '5 метрів сала 🥓📏', 'desc': 'Набрати 500+ кг',
-             'condition': lambda h: _peak_weight(h) >= 500},
-    'jackpot': {'name': 'Джекпот 🎰💎', 'desc': 'Набрати 777 кг',
-                'condition': lambda h: _peak_weight(h) >= 777},
-    'tonna': {'name': 'Хрякотонна 🐷⚖️', 'desc': 'Набрати 1000+ кг',
-              'condition': lambda h: _peak_weight(h) >= 1000},
-    'champion': {'name': 'Чемпіон 🏆', 'desc': 'Виграти турнір',
-                 'condition': lambda h, ts, t: (t.get('tournaments_won') or 0) >= 1},
-    'guild_leader': {'name': 'Лідер гільдії 👑', 'desc': 'Очолити гільдію',
-                     'condition': lambda h, ts, t, g: bool(g.get('is_owner'))},
+    'oy': {'name': 'Ой... 😳', 'desc': 'Вперше схуднути', 'src': 'h', 'reward': (20, 10),
+           'condition': lambda c: bool(c.h.get('has_lost_weight'))},
+    'monster': {'name': 'MONSTER GROW 🦖🌱', 'desc': 'Отримати +20 кг за раз', 'src': 'h', 'reward': (30, 15),
+                'condition': lambda c: (c.h.get('max_gain') or 0) >= 20},
+    'kormilets': {'name': 'Кормилець року 🍽️🏆', 'desc': '5 разів по +20 кг', 'src': 'h', 'reward': (80, 30),
+                  'condition': lambda c: (c.h.get('max_gains_20') or 0) >= 5},
+    'nova_nadiya': {'name': 'Нова надія 🌅', 'desc': 'Погодувати хряка 1-го числа', 'src': 'h', 'reward': (30, 15),
+                    'condition': lambda c: bool(c.h.get('fed_on_1st'))},
+    'kamasutra': {'name': 'Камасутра 🧘‍♂️❤️', 'desc': 'Набрати 69 кг', 'src': 'h', 'reward': (30, 15),
+                  'condition': lambda c: _peak_weight(c.h) >= 69},
+    'sotochka': {'name': 'Соточка 💯', 'desc': 'Набрати 100+ кг', 'src': 'h', 'reward': (50, 20),
+                 'condition': lambda c: _peak_weight(c.h) >= 100},
+    'salo': {'name': '5 метрів сала 🥓📏', 'desc': 'Набрати 500+ кг', 'src': 'h', 'reward': (150, 50),
+             'condition': lambda c: _peak_weight(c.h) >= 500},
+    'jackpot': {'name': 'Джекпот 🎰💎', 'desc': 'Набрати 777 кг', 'src': 'h', 'reward': (200, 70),
+                'condition': lambda c: _peak_weight(c.h) >= 777},
+    'tonna': {'name': 'Хрякотонна 🐷⚖️', 'desc': 'Набрати 1000+ кг', 'src': 'h', 'reward': (300, 100),
+              'condition': lambda c: _peak_weight(c.h) >= 1000},
+    'champion': {'name': 'Чемпіон 🏆', 'desc': 'Виграти турнір', 'src': 't', 'reward': (150, 50),
+                 'condition': lambda c: (c.t.get('tournaments_won') or 0) >= 1},
+    'guild_leader': {'name': 'Лідер гільдії 👑', 'desc': 'Очолити гільдію', 'src': 'g', 'reward': (50, 20),
+                     'condition': lambda c: bool(c.g.get('is_owner'))},
+    'quiz_first': {'name': 'Перша п\'ятірка 🎓', 'desc': 'Правильно відповісти у вікторині', 'src': 'q', 'reward': (15, 5),
+                   'condition': lambda c: (c.q.get('correct') or 0) >= 1},
+    'erudite': {'name': 'Ерудит 🧠📚', 'desc': '100 правильних відповідей у вікторині', 'src': 'q', 'reward': (150, 50),
+                'condition': lambda c: (c.q.get('correct') or 0) >= 100},
+    'quiz_10_day': {'name': 'Відмінник дня 🧑‍🎓', 'desc': '10 правильних відповідей у вікторині за день', 'reward': (60, 25)},
+    'streak_7': {'name': 'Тиждень з хряком 🔥', 'desc': 'Серія /daily 7 днів', 'reward': (50, 20)},
+    'boss_first': {'name': 'Перший удар ⚔️', 'desc': 'Вдарити боса', 'reward': (20, 10)},
+    'boss_finisher': {'name': 'Добивака 🗡️🐲', 'desc': 'Завдати босу останнього удару', 'reward': (100, 40)},
+    'green': {'name': 'Зелене щастя 🍀', 'desc': 'Виграти на зеленому в /roulette', 'reward': (100, 30)},
+    'first_pig': {'name': 'Перша свинка 🐖', 'desc': 'Подивитися свинку (/pig, /piglet або /svinki)', 'reward': (10, 5)},
 }
+
+
+class _AchCtx:
+    """Дані для умов досягнень; кожне джерело читається з бази лише тоді, коли воно потрібне."""
+
+    def __init__(self, user_id, chat_id, hryak=None):
+        self.user_id, self.chat_id = user_id, chat_id
+        self._h = hryak
+        self._cache = {}
+
+    @property
+    def h(self):
+        if self._h is None:
+            self._h = get_hryak(self.user_id, self.chat_id) or {}
+        return self._h
+
+    def _get(self, key, fn):
+        if key not in self._cache:
+            try:
+                self._cache[key] = fn() or {}
+            except Exception as e:
+                logger.warning(f"⚠️ Досягнення: не вдалося прочитати {key}: {e}")
+                self._cache[key] = {}
+        return self._cache[key]
+
+    @property
+    def t(self):
+        return self._get('t', lambda: get_user_tournament_stats(self.user_id, self.chat_id))
+
+    @property
+    def g(self):
+        def load():
+            ug = get_user_guild(self.user_id, self.chat_id)
+            return {'is_owner': bool(ug and ug.get('owner_user_id') == self.user_id)}
+        return self._get('g', load)
+
+    @property
+    def q(self):
+        return self._get('q', lambda: get_quiz_stats(self.user_id, self.chat_id))
+
+
+def _ach_ok(ach, ctx):
+    try:
+        return bool(ach['condition'](ctx))
+    except Exception as e:
+        logger.debug(f"Досягнення: умова не перевірилась: {e}")
+        return False
+
+
+ACH_ALL_SRCS = ('h', 't', 'g', 'q')
+
+
+def check_achievements(user_id, chat_id, srcs=(), events=(), hryak=None):
+    """Видає нові досягнення: ті, чиї умови з джерел srcs уже виконані, і ті, що в events.
+    Кожне видається один раз; повертає рядки для повідомлення.
+    Перший раз для гравця в чаті все, що вже виконано, записується тихо (без нагород), щоб не засипати чат."""
+    try:
+        have = _db.get_achievements(user_id, chat_id)
+        ctx = _AchCtx(user_id, chat_id, hryak)
+        if '_seeded' not in have:
+            for aid, ach in ACHIEVEMENTS.items():
+                if ach.get('src') and aid not in have and _ach_ok(ach, ctx):
+                    _db.unlock_achievement(user_id, chat_id, aid, 0)
+                    have[aid] = 0
+            _db.unlock_achievement(user_id, chat_id, '_seeded')
+        lines = []
+        for aid, ach in ACHIEVEMENTS.items():
+            if aid in have:
+                continue
+            if aid in events or (ach.get('src') in srcs and _ach_ok(ach, ctx)):
+                if not _db.unlock_achievement(user_id, chat_id, aid):
+                    continue
+                coins, xp = ach.get('reward', (0, 0))
+                if coins:
+                    add_coins(user_id, chat_id, coins, apply_skin_bonus=False)
+                if xp:
+                    add_xp(user_id, chat_id, xp, apply_skin_bonus=False)
+                lines.append(f"🏆 Нове досягнення: {ach['name']} (+{coins} монет, +{xp} XP)")
+                logger.info(f"🏆 Досягнення {aid}: user={user_id} chat={chat_id}")
+        return lines
+    except Exception as e:
+        logger.error(f"❌ check_achievements: {e}")
+        return []
+
+
+def achievements_notify(message, user_id, chat_id, events=(), srcs=()):
+    """Те саме, але сам відповідає в чат, якщо щось відкрилось."""
+    lines = check_achievements(user_id, chat_id, srcs=srcs, events=events)
+    if lines:
+        try:
+            bot.reply_to(message, "\n".join(lines))
+        except Exception as e:
+            logger.error(f"❌ achievements notify: {e}")
+    return lines
+
+
+def _ach_date(ts):
+    if not ts:
+        return ""
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        return " (" + datetime.fromtimestamp(ts, ZoneInfo('Europe/Kiev')).strftime('%d.%m.%Y') + ")"
+    except Exception:
+        return ""
+
+
+def achievements_text(have, title="🏆 **Твої досягнення:**", new_lines=()):
+    """Список досягнень: відкриті з датою, закриті з тим, що треба зробити."""
+    opened = [(aid, a) for aid, a in ACHIEVEMENTS.items() if aid in have]
+    closed = [(aid, a) for aid, a in ACHIEVEMENTS.items() if aid not in have]
+    text = ""
+    if new_lines:
+        text += "\n".join(new_lines) + "\n\n"
+    text += title + "\n\n"
+    for aid, a in opened:
+        text += f"✅ {a['name']}{_ach_date(have.get(aid))}\n"
+    if opened and closed:
+        text += "\n"
+    for aid, a in closed:
+        c, x = a.get('reward', (0, 0))
+        text += f"🔒 {a['name']} — {a['desc']} (+{c} монет)\n"
+    text += f"\n📊 Відкрито: {len(opened)}/{len(ACHIEVEMENTS)}"
+    return text
+
 
 # Відповіді тим, хто зараз у провині (жартівливі, без справжніх образ)
 PROVIN_INSULTS = [
@@ -1028,26 +1166,24 @@ def after_feed(user_id, chat_id, result):
     lines = []
     actual_change = result['new_weight'] - result['old_weight']
 
-    # Досягнення
+    # Досягнення (кожне видається один раз)
     try:
         hryak = get_hryak(user_id, chat_id)
-        unlocked = []
         if hryak:
+            changed = False
             if actual_change < 0 and not hryak.get('has_lost_weight'):
                 hryak['has_lost_weight'] = True
-                unlocked.append('oy')
+                changed = True
             if actual_change >= 20:
                 hryak['max_gain'] = max(hryak.get('max_gain', 0) or 0, actual_change)
-                unlocked.append('monster')
                 hryak['max_gains_20'] = (hryak.get('max_gains_20', 0) or 0) + 1
-                if hryak['max_gains_20'] >= 5:
-                    unlocked.append('kormilets')
+                changed = True
             if kyiv_now().day == 1 and not hryak.get('fed_on_1st'):
                 hryak['fed_on_1st'] = True
-                unlocked.append('nova_nadiya')
-            if unlocked:
+                changed = True
+            if changed:
                 save_hryak(hryak)
-                lines.append("🏆 **Отримано досягнення:**\n" + "\n".join(f"• {ACHIEVEMENTS[a]['name']}" for a in unlocked))
+            lines += check_achievements(user_id, chat_id, srcs=('h',), hryak=hryak)
     except Exception as e:
         logger.error(f"❌ after_feed досягнення: {e}")
 
@@ -1464,62 +1600,22 @@ def global_top_hryaky(message):
 
 @bot.message_handler(commands=['achievements'])
 def achievements_cmd(message):
-    """Показати досягнення"""
+    """Показати досягнення (з датою відкриття). Заодно видає ті, що вже виконані, але ще не видані."""
     chat_id = message.chat.id
     user_id = message.from_user.id
 
     logger.info(f"🏆 /achievements: chat_id={chat_id}, user_id={user_id}")
 
     try:
-        hryak = get_hryak(user_id, chat_id)
-        trachen_stats = get_trachen_stats(user_id, chat_id) or {}
-        tournament_stats = get_user_tournament_stats(user_id, chat_id) or {}
-        guild_stats = get_user_guild_stats(user_id, chat_id) or {}
-        user_guild = get_user_guild(user_id, chat_id)
-        
-        # Додаємо інформацію чи є власником гільдії
-        if user_guild:
-            guild_stats['is_owner'] = user_guild['owner_user_id'] == user_id
-        else:
-            guild_stats['is_owner'] = False
-
-        if not hryak:
+        if not get_hryak(user_id, chat_id):
             bot.reply_to(message, "❌ У тебе ще немає хряка! Введи /grow")
             return
-
-        text = "🏆 **Твої досягнення:**\n\n"
-
-        unlocked_count = 0
-        for ach_id, ach in ACHIEVEMENTS.items():
-            try:
-                # Перевіряємо які параметри потрібні для досягнення
-                code = ach['condition'].__code__
-                params = code.co_varnames[:code.co_argcount]
-                
-                if len(params) == 4:  # h, ts, t, g
-                    unlocked = ach['condition'](hryak, trachen_stats, tournament_stats, guild_stats)
-                elif len(params) == 3:  # h, ts, t
-                    unlocked = ach['condition'](hryak, trachen_stats, tournament_stats)
-                elif len(params) == 2:  # h, ts
-                    unlocked = ach['condition'](hryak, trachen_stats)
-                else:  # h only
-                    unlocked = ach['condition'](hryak)
-                
-                if unlocked:
-                    text += f"✅ {ach['name']} - {ach['desc']}\n"
-                    unlocked_count += 1
-                else:
-                    text += f"🔒 {ach['name']} - {ach['desc']}\n"
-            except Exception as e:
-                logger.debug(f"Досягнення {ach_id} помилка: {e}")
-                text += f"🔒 {ach['name']} - {ach['desc']}\n"
-
-        text += f"\n📊 Відкрито: {unlocked_count}/{len(ACHIEVEMENTS)}"
-
-        bot.reply_to(message, text, parse_mode="Markdown")
+        new_lines = check_achievements(user_id, chat_id, srcs=ACH_ALL_SRCS)
+        have = _db.get_achievements(user_id, chat_id)
+        bot.reply_to(message, achievements_text(have, new_lines=new_lines), parse_mode="Markdown")
     except Exception as e:
         logger.error(f"❌ Помилка /achievements: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
+        bot.reply_to(message, "❌ Не вдалося показати досягнення, спробуй ще раз.")
 
 
 def reply_target(message):
@@ -2099,6 +2195,8 @@ def roulette_cmd(message):
 
 Нова вага: {new_weight} кг"""
         q_lines = quest_event(user_id, chat_id, 'roulette_3')
+        if win and choice == 'green':
+            q_lines += check_achievements(user_id, chat_id, events=('green',))
         if q_lines:
             text += "\n\n" + "\n".join(q_lines)
 
@@ -2774,19 +2872,12 @@ def menu_callback(call):
         text = "⚔️ **Дуелі**\n\nНатисни /duel або /menu щоб створити дуель!"
 
     elif command == 'achievements':
-        hryak = get_hryak(user_id, chat_id)
-        if not hryak:
+        if not get_hryak(user_id, chat_id):
             text = "❌ Спочатку отримай хряка!"
         else:
-            text = "🏆 **Досягнення:**\n\n"
-            for ach_id, ach in ACHIEVEMENTS.items():
-                try:
-                    if ach['condition'](hryak):
-                        text += f"✅ {ach['name']}\n"
-                    else:
-                        text += f"🔒 {ach['name']}\n"
-                except:
-                    text += f"🔒 {ach['name']}\n"
+            new_lines = check_achievements(user_id, chat_id, srcs=ACH_ALL_SRCS)
+            text = achievements_text(_db.get_achievements(user_id, chat_id), title="🏆 **Досягнення:**",
+                                     new_lines=new_lines)
     
     elif command == 'pidor':
         text = "🎯 **Підор**\n\nНапиши /pidor в чаті!"
@@ -4928,6 +5019,8 @@ def daily_cmd(message):
 {freeze_line}{milestone_line}
 {daily_next_milestone_text(new_streak)}"""
             q_lines = quest_event(user_id, chat_id, 'daily_claim')
+            if new_streak >= 7:
+                q_lines += check_achievements(user_id, chat_id, events=('streak_7',))
             if q_lines:
                 text += "\n\n" + "\n".join(q_lines)
 
@@ -5533,6 +5626,9 @@ def quiz_callback(call):
 
 Натисни /quiz для наступного питання"""
             q_lines = quest_event(user_id, chat_id, 'quiz_3')
+            correct_today = sum(1 for p in progress if p.get('correct')) + 1
+            q_lines += check_achievements(user_id, chat_id, srcs=('q',),
+                                          events=('quiz_10_day',) if correct_today >= 10 else ())
             if q_lines:
                 text += "\n\n" + "\n".join(q_lines)
         else:
@@ -11074,6 +11170,10 @@ def boss_attack_flow(user_id, chat_id, username=''):
     add_event_progress(user_id, chat_id, 'halloween', 1)
     add_event_progress(user_id, chat_id, 'christmas', 1)
     q_lines = quest_event(user_id, chat_id, 'boss_hit')
+    ach_events = ['boss_first']
+    if result.get('defeated') and (result.get('defeated_by_user_id') or user_id) == user_id:
+        ach_events.append('boss_finisher')
+    q_lines += check_achievements(user_id, chat_id, events=ach_events)
     q_text = ("\n\n" + "\n".join(q_lines)) if q_lines else ""
 
     if not result.get('defeated'):
@@ -14385,28 +14485,17 @@ def query_globaltop_inline(inline_query):
 
 @bot.inline_handler(lambda query: query.query.lower().strip() == 'achievements')
 def query_achievements_inline(inline_query):
-    """Inline для /achievements"""
+    """Inline для /achievements: чат тут невідомий, тож показуємо відкрите в будь-якому чаті."""
     user_id = inline_query.from_user.id
-    chat_type = inline_query.from_user.id
-    
-    hryak = get_hryak(user_id, chat_type)
-    
-    if not hryak:
-        text = "❌ Спочатку отримай хряка!"
-    else:
-        text = "🏆 **Твої досягнення:**\n\n"
-        unlocked_count = 0
-        for ach_id, ach in ACHIEVEMENTS.items():
-            try:
-                if ach['condition'](hryak):
-                    text += f"✅ {ach['name']}\n"
-                    unlocked_count += 1
-                else:
-                    text += f"🔒 {ach['name']}\n"
-            except:
-                text += f"🔒 {ach['name']}\n"
-        text += f"\n📊 Відкрито: {unlocked_count}/{len(ACHIEVEMENTS)}"
-    
+    try:
+        if not _db.user_hryak_chats(user_id):
+            text = "❌ Спочатку отримай хряка!"
+        else:
+            text = achievements_text(_db.get_achievements_all_chats(user_id))
+    except Exception as e:
+        logger.error(f"❌ inline achievements: {e}")
+        text = "❌ Не вдалося показати досягнення, спробуй ще раз."
+
     bot.answer_inline_query(inline_query.id, [
         types.InlineQueryResultArticle(
             id='1',
@@ -14414,7 +14503,7 @@ def query_achievements_inline(inline_query):
             description='Твої відкриті досягнення',
             input_message_content=types.InputTextMessageContent(text, parse_mode="Markdown")
         )
-    ])
+    ], cache_time=5, is_personal=True)
 
 
 @bot.inline_handler(lambda query: query.query.lower().strip() == 'pidor')
@@ -14569,6 +14658,7 @@ def _send_pigs(message, kind):
         return
     if message.from_user:
         quest_event_notify(message, message.from_user.id, message.chat.id, 'pig_open')
+        achievements_notify(message, message.from_user.id, message.chat.id, events=('first_pig',))
 
 
 @bot.message_handler(commands=['pig', 'svynia', 'hryu'])
