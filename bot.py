@@ -12146,10 +12146,13 @@ def api_get_user():
 
         # Check if can feed
         can_feed = False
+        next_feed_at = 0
         if hryak:
             now = time.time()
             if hryak['last_feed'] == 0 or (now - hryak['last_feed']) >= feed_cd_of(hryak):
                 can_feed = True
+            else:
+                next_feed_at = int(hryak['last_feed'] + feed_cd_of(hryak))
 
         return jsonify({
             'success': True,
@@ -12162,8 +12165,10 @@ def api_get_user():
                     'weight': hryak['weight'],
                     'max_weight': hryak['max_weight'],
                     'feed_count': hryak['feed_count'],
-                    'can_feed': can_feed
+                    'can_feed': can_feed,
+                    'next_feed_at': next_feed_at
                 } if hryak else None,
+                'server_time': int(time.time()),
                 'skin': equipped_skin,
                 'stats': stats,
                 'trachen_stats': trachen_stats,

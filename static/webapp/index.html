@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Trash Bot - Web App</title>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="/webapp/style.css?v=ny1">
+    <link rel="stylesheet" href="/webapp/style.css?v=ny2">
 </head>
 <body>
     <div class="app">
@@ -66,6 +66,9 @@
                     </div>
                     <button class="btn btn-primary" id="feedBtn">🍽️ Нагодувати</button>
                 </div>
+
+                <!-- 🎄 Новорічна драбина (видно лише під час івенту) -->
+                <div class="ny-event" id="nyEvent" style="display:none"></div>
 
                 <div class="actions-grid">
                     <button class="action-btn" onclick="openCommand('/grow')">🐷 Отримати хряка</button>
@@ -129,7 +132,6 @@
                 </div>
 
                 <h3>🎨 Магазин скінів</h3>
-                <div class="ny-event" id="nyEvent" style="display:none"></div>
                 <div class="skins-grid" id="shopSkins">
                     <!-- Skins will be loaded here -->
                 </div>
@@ -173,6 +175,6 @@
     </div>
 
     <script src="/webapp/i18n.js"></script>
-    <script src="/webapp/app.js?v=ny1"></script>
+    <script src="/webapp/app.js?v=ny2"></script>
 </body>
 </html>

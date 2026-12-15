@@ -97,27 +97,11 @@ function showAuthPrompt() {
     mainContent.parentNode.insertBefore(promptDiv, mainContent);
 }
 
-function checkUrlForUserId() {
-    const params = new URLSearchParams(window.location.search);
-    const uid = params.get('uid');
-    if (uid) {
-        userData.id = parseInt(uid);
-        document.getElementById('authPrompt')?.remove();
-        document.querySelector('.tabs').style.display = 'flex';
-        document.getElementById('username').textContent = `Test User ${uid}`;
-        loadUserData();
-        startAutoRefresh();
-    }
-}
-
 function initApp() {
     // Expand the WebApp
     tg.expand();
 
-    // Check if user_id was provided in URL for testing
-    checkUrlForUserId();
-
-    // If still no user_id, show auth prompt
+    // Without Telegram user, show auth prompt
     if (!userData.id) {
         showAuthPrompt();
         return;
@@ -148,21 +132,21 @@ function initApp() {
     // Setup chat selector
     loadUserChats();
 
-    // Setup MainButton
-    tg.MainButton.setText("🍽️ НАГОДУВАТИ ХРЯКА");
-    tg.MainButton.onClick(() => {
-        feedHryak();
-    });
+    // Setup feed buttons (MainButton and the big button in the pig card).
+    // Their text and state are set by updateFeedButtons() once user data arrives.
+    tg.MainButton.onClick(feedHryak);
+    document.getElementById('feedBtn').addEventListener('click', feedHryak);
+    setInterval(updateFeedButtons, 30000);
 
     // Load initial data
     loadUserData();
+    refreshNyEvent();
 
     // Start auto-refresh
     startAutoRefresh();
 
     // Ready
     tg.ready();
-    tg.MainButton.show();
 }
 
 function setupTabs() {
@@ -231,22 +215,19 @@ async function loadUserData() {
                 document.getElementById('hryakAvatar').textContent = user.skin?.icon || '🐷';
                 document.getElementById('equippedSkin').textContent = user.skin?.display_name || '-';
 
-                // Show feed button if can feed
-                const canFeed = user.hryak.can_feed;
-                console.log('Can feed:', canFeed);
-                if (canFeed) {
-                    tg.MainButton.show();
-                    tg.MainButton.setParams({
-                        color: tg.themeParams.button_color || '#667eea'
-                    });
-                } else {
-                    tg.MainButton.hide();
-                }
+                feedState.hasHryak = true;
+                feedState.nextFeedAt = user.hryak.can_feed ? 0 : (user.hryak.next_feed_at || 0);
             } else {
                 console.log('No hryak found');
                 document.getElementById('hryakName').textContent = 'Немає хряка';
-                tg.MainButton.hide();
+                feedState.hasHryak = false;
+                feedState.nextFeedAt = 0;
             }
+            // Difference between server clock and this device's clock, in seconds
+            if (user.server_time) {
+                feedState.skew = user.server_time - Date.now() / 1000;
+            }
+            updateFeedButtons();
 
             // Update stats
             if (user.stats) {
@@ -300,6 +281,9 @@ async function loadUserData() {
 
 function loadTabData(tabId) {
     switch(tabId) {
+        case 'profile':
+            refreshNyEvent();
+            break;
         case 'shop':
             loadShop();
             loadSkins();
@@ -311,9 +295,6 @@ function loadTabData(tabId) {
         case 'leaderboard':
             loadLeaderboard();
             loadGlobalLeaderboard();
-            break;
-        case 'crypto':
-            loadCryptoData();
             break;
     }
 }
@@ -354,6 +335,11 @@ async function loadNyEvent() {
         console.error('Error loading New Year event:', error);
         return null;
     }
+}
+
+// The ladder block lives in the profile tab, under the pig card
+async function refreshNyEvent() {
+    renderNyEvent(await loadNyEvent());
 }
 
 function renderNyEvent(ny) {
@@ -400,7 +386,7 @@ async function loadSkins() {
                 skinEl.className = `skin-item rarity-${skin.rarity}`;
                 skinEl.innerHTML = `
                     <div class="icon">${skin.icon}</div>
-                    <div class="name">${skin.display_name} (ID: ${skin.id})</div>
+                    <div class="name">${skin.display_name}</div>
                     <div class="desc">${skin.description}</div>
                     <div class="price">${skin.rarity === 'event' ? '❄️' : '💰 ' + skin.price}</div>
                     ${skin.rarity === 'event'
@@ -473,7 +459,7 @@ async function loadInventory() {
                     <div class="item-info">
                         <span class="item-icon">${item.icon || '📦'}</span>
                         <div class="item-details">
-                            <span class="item-name">${item.name} <span style="opacity:0.5; font-size:11px;">(ID: ${item.item_id})</span></span>
+                            <span class="item-name">${item.name}</span>
                             <span class="item-quantity">x${item.quantity}${item.description ? ' — ' + item.description : ''}</span>
                         </div>
                     </div>
@@ -498,7 +484,7 @@ async function loadInventory() {
                     <div class="item-info">
                         <span class="item-icon">${item.icon || '📦'}</span>
                         <div class="item-details">
-                            <span class="item-name">${escapeHtml(item.item_name)} <span style="opacity:0.5; font-size:11px;">(ID: ${item.id})</span></span>
+                            <span class="item-name">${escapeHtml(item.item_name)}</span>
                             <span class="item-quantity">x${item.quantity} | ${item.rarity} | ${item.bonus_type ? '+' + item.bonus_value + ' ' + item.bonus_type : ''}</span>
                         </div>
                     </div>
@@ -665,16 +651,88 @@ async function loadGlobalLeaderboard() {
     }
 }
 
-async function feedHryak() {
-    tg.showConfirm('Нагодувати хряка?', async (confirm) => {
-        if (confirm) {
-            showLoading(true);
+// Feed cooldown state, filled by loadUserData()
+let feedState = { hasHryak: false, nextFeedAt: 0, skew: 0 };
+let feeding = false;
+let feedReadyTimeout = null;
 
+// Seconds left until the pig can be fed, using the server clock
+function feedSecondsLeft() {
+    if (!feedState.nextFeedAt) return 0;
+    const serverNow = Date.now() / 1000 + feedState.skew;
+    return Math.max(0, Math.ceil(feedState.nextFeedAt - serverNow));
+}
+
+function feedWaitText(seconds) {
+    const totalMin = Math.ceil(seconds / 60);
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return h > 0 ? `⏳ Через ${h} год ${m} хв` : `⏳ Через ${m} хв`;
+}
+
+// Sync the big button in the pig card and the Telegram MainButton
+function updateFeedButtons() {
+    const btn = document.getElementById('feedBtn');
+    if (!btn) return;
+
+    if (!feedState.hasHryak) {
+        btn.style.display = 'none';
+        tg.MainButton.hide();
+        return;
+    }
+    btn.style.display = '';
+
+    const left = feedSecondsLeft();
+    let text = '🍽️ Нагодувати';
+    let mainText = '🍽️ НАГОДУВАТИ ХРЯКА';
+    let enabled = !feeding;
+    if (left > 0) {
+        text = mainText = feedWaitText(left);
+        enabled = false;
+        // Re-enable right when the cooldown ends, not up to 30 s later
+        clearTimeout(feedReadyTimeout);
+        if (left <= 30) feedReadyTimeout = setTimeout(updateFeedButtons, left * 1000 + 500);
+    }
+
+    if (btn.dataset.label !== text) {
+        btn.dataset.label = text;
+        btn.textContent = text;
+    }
+    btn.disabled = !enabled;
+
+    tg.MainButton.setText(mainText);
+    if (enabled) {
+        tg.MainButton.setParams({ color: tg.themeParams.button_color || '#667eea' });
+        tg.MainButton.enable();
+    } else {
+        tg.MainButton.setParams({ color: tg.themeParams.hint_color || '#8b8b9e' });
+        tg.MainButton.disable();
+    }
+    tg.MainButton.show();
+}
+
+function feedHryak() {
+    if (feeding || !feedState.hasHryak || feedSecondsLeft() > 0) return;
+    feeding = true;  // block double taps while the confirm and the request are open
+    updateFeedButtons();
+
+    const finish = () => {
+        feeding = false;
+        updateFeedButtons();
+    };
+
+    try {
+        tg.showConfirm('Нагодувати хряка?', async (confirm) => {
+            if (!confirm) {
+                finish();
+                return;
+            }
+            showLoading(true);
             try {
                 const response = await apiFetch(`${API_BASE}/feed`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ 
+                    body: JSON.stringify({
                         user_id: userData.id,
                         chat_id: userData.chat_id || -1
                     })
@@ -683,11 +741,10 @@ async function feedHryak() {
                 const data = await response.json();
 
                 if (data.success) {
-                    const extra = (data.data.extra || []).length ? '\n\n' + data.data.extra.join('\n') : '';
-                    let msg = `Хряк наївся!\nВага: ${data.data.old_weight} → ${data.data.new_weight} кг (${data.data.change >= 0 ? '+' : ''}${data.data.change})` + extra;
-                    if (msg.length > 250) msg = msg.slice(0, 247) + '…';  // Telegram не показує довші вікна
-                    tg.showAlert(msg);
-                    loadUserData();
+                    const d = data.data;
+                    const extra = (d.extra || []).length ? '\n\n' + d.extra.join('\n') : '';
+                    const msg = `Вага: ${d.old_weight} → ${d.new_weight} кг (${d.change >= 0 ? '+' : ''}${d.change})` + extra;
+                    showResultSheet('🍽️ Хряк наївся!', msg);
                 } else {
                     tg.showAlert(data.message || 'Помилка годування');
                 }
@@ -696,9 +753,17 @@ async function feedHryak() {
                 tg.showAlert('Помилка годування');
             } finally {
                 showLoading(false);
+                feeding = false;
+                await loadUserData();  // updates the card and the cooldown timer
+                updateFeedButtons();   // also when the reload failed
+                refreshNyEvent();      // feeding can give snowflakes
             }
-        }
-    });
+        });
+    } catch (error) {
+        // showConfirm is missing or another popup is already open
+        console.error('Error opening feed confirm:', error);
+        finish();
+    }
 }
 
 async function buyItem(itemId, price) {

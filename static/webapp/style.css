@@ -1152,7 +1152,7 @@ body {
     }
 }
 
-/* 🎄 Новорічна драбина у магазині скінів */
+/* 🎄 Новорічна драбина у профілі, під карткою хряка */
 .ny-event {
     background: rgba(102, 126, 234, 0.12);
     border: 1px solid rgba(102, 126, 234, 0.35);
@@ -1166,3 +1166,10 @@ body {
 .ny-event .ny-tier.ny-locked { opacity: 0.6; }
 .ny-event .ny-tier.ny-ready { font-weight: 600; }
 .ny-event .btn { margin-top: 10px; }
+
+/* Кнопка годування під час кулдауну */
+#feedBtn:disabled {
+    opacity: 0.6;
+    cursor: default;
+    box-shadow: none;
+}
