@@ -1,0 +1,117 @@
+"""Smoke test: every bot command, in a group and in a private chat, against a real Postgres
+(DATABASE_URL) and a fake Telegram API. Fails on handler errors, "❌ Помилка" replies,
+broken Markdown, slow commands (>5 s) and commands registered twice.
+
+Run: DATABASE_URL=postgresql://... python tests/smoke_test.py ."""
+import os, sys, json, time, threading, logging, types, itertools
+sys.path.insert(0, os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.'))
+os.environ.setdefault('BOT_TOKEN', '123456:FAKE')
+os.environ.setdefault('PORT', '18080')
+import telebot
+from telebot import apihelper
+
+_mid = itertools.count(1000)
+CALLS = []
+SENT = []
+BADMD = []
+def chat(cid):
+    return {"id": cid, "type": "private" if cid > 0 else "supergroup", "title": "T", "first_name": "A"}
+USER = {"id": 111, "is_bot": False, "first_name": "Tester", "username": "tester_1"}
+BOTU = {"id": 999, "is_bot": True, "first_name": "TB", "username": "trash_bot"}
+class R:
+    def __init__(s, res): s.status_code = 200; s._j = {"ok": True, "result": res}; s.text = json.dumps(s._j); s.reason='OK'
+    def json(s): return s._j
+def sender(method, url, params=None, files=None, **kw):
+    m = url.rsplit('/', 1)[-1]
+    CALLS.append(m)
+    p = params or {}
+    txt = str(p.get('text') or p.get('caption') or '')
+    if txt:
+        SENT.append(txt)
+        if str(p.get('parse_mode','')).lower() == 'markdown':
+            import re
+            t = re.sub(r'\\[_*`\[]', '', txt)
+            t = re.sub(r'`[^`]*`', '', t)
+            if t.count('_') % 2 or t.count('*') % 2:
+                BADMD.append(txt[:120])
+    cid = int(p.get('chat_id', -100) or -100)
+    if m == 'getMe': return R(BOTU)
+    if m in ('getChatMember',): return R({"user": USER, "status": "creator"})
+    if m == 'getChatAdministrators': return R([{"user": USER, "status": "creator"}])
+    if m == 'getChat': return R(chat(cid))
+    if m == 'getChatMemberCount': return R(5)
+    if m == 'getUserProfilePhotos': return R({"total_count": 0, "photos": []})
+    if m.startswith('send') or m.startswith('edit') or m in ('copyMessage', 'forwardMessage'):
+        msg = {"message_id": next(_mid), "date": int(time.time()), "chat": chat(cid), "from": BOTU, "text": "x",
+               "photo": [{"file_id": "f", "file_unique_id": "u", "width": 1, "height": 1}],
+               "animation": {"file_id": "a", "file_unique_id": "b", "width": 1, "height": 1, "duration": 1}}
+        return R(msg)
+    if m == 'getUpdates': return R([])
+    return R(True)
+apihelper.CUSTOM_REQUEST_SENDER = sender
+
+_real_sleep = time.sleep
+def _sleep(s):
+    if threading.current_thread() is threading.main_thread(): return
+    _real_sleep(s)
+time.sleep = _sleep
+
+errors = []
+class Cap(logging.Handler):
+    def emit(self, r):
+        if r.levelno >= logging.ERROR: errors.append(r.getMessage()[:300])
+logging.getLogger().addHandler(Cap())
+
+import bot as B
+B.bot.threaded = False
+errors.clear()
+
+upd = itertools.count(1)
+def send(text, cid=-100500, uid=111):
+    u = dict(USER, id=uid)
+    d = {"update_id": next(upd), "message": {"message_id": next(_mid), "date": int(time.time()), "chat": chat(cid), "from": u, "text": text,
+         "entities": [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}] if text.startswith('/') else []}}
+    B.bot.process_new_updates([telebot.types.Update.de_json(d)])
+
+cmds = set()
+dups = []
+for h in B.bot.message_handlers:
+    for c in (h['filters'].get('commands') or []):
+        if c in cmds: dups.append(c)
+        cmds.add(c)
+skip = {'resetdb', 'setwipedb', 'broadcast'}
+for cid in (-100500, 111):
+    send('/start', cid); send('/grow', cid); send('/name Свин_1 [x]', cid); send('/feed', cid); send('/daily', cid)
+results = {}
+for c in sorted(cmds):
+    if c in skip: continue
+    for cid in (-100500, 111):
+        before = len(errors); sb = len(SENT); mb = len(BADMD)
+        t0 = time.time()
+        try:
+            send('/' + c, cid)
+        except Exception as e:
+            errors.append(f'UNCAUGHT {e!r}')
+        dt = time.time() - t0
+        new = errors[before:] + ['REPLY: ' + x[:150] for x in SENT[sb:] if 'Помилка:' in x or 'Error' in x] + ['BAD_MARKDOWN: ' + x for x in BADMD[mb:]]
+        if new or dt > 5:
+            results.setdefault(c, []).append({"chat": "group" if cid < 0 else "private", "sec": round(dt, 1), "err": new[:2]})
+# Кнопки, які гравці тиснуть найчастіше (друга хвиля)
+def press(data, cid=-100500, uid=111):
+    d = {"update_id": next(upd), "callback_query": {"id": str(next(_mid)), "from": dict(USER, id=uid), "chat_instance": "1",
+         "data": data, "message": {"message_id": next(_mid), "date": int(time.time()), "chat": chat(cid), "from": BOTU, "text": "x"}}}
+    B.bot.process_new_updates([telebot.types.Update.de_json(d)])
+for data in getattr(B, 'SMOKE_BUTTONS', []):
+    for cid in (-100500, 111):
+        before = len(errors); sb = len(SENT); mb = len(BADMD)
+        try:
+            press(data, cid)
+        except Exception as e:
+            errors.append(f'UNCAUGHT {e!r}')
+        new = errors[before:] + ['REPLY: ' + x[:150] for x in SENT[sb:] if 'Помилка:' in x] + ['BAD_MARKDOWN: ' + x for x in BADMD[mb:]]
+        if new:
+            results.setdefault('button:' + data, []).append({"chat": "group" if cid < 0 else "private", "err": new[:2]})
+if dups:
+    results['duplicate_handlers'] = sorted(set(dups))
+print(json.dumps({"commands": len(cmds), "failing": len(results), "details": results}, ensure_ascii=False, indent=1), flush=True)
+os._exit(1 if results else 0)

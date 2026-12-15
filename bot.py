@@ -229,10 +229,35 @@ class _KeepPollingExceptionHandler(telebot.ExceptionHandler):
         'bot was blocked by the user',
     )
 
+    _net_since = 0
+
+    @staticmethod
+    def _is_network(exception, text):
+        import requests as _rq
+        if isinstance(exception, (_rq.exceptions.ConnectionError, _rq.exceptions.Timeout)):
+            return True
+        return any(k in text for k in ('Error code: 502', 'Error code: 503', 'Error code: 504',
+                                        'Bad Gateway', 'Read timed out', 'Connection aborted',
+                                        'Max retries exceeded'))
+
     def handle(self, exception):
         text = str(exception)
+        if not self._is_network(exception, text):
+            self._net_since = 0
         if any(q in text for q in self._QUIET):
             logger.warning(f"⚠️ Пропущено: {text[:200]}")
+        elif self._is_network(exception, text):
+            # Збій мережі Telegram (502, таймаут): бот повторить сам, це не помилка коду
+            now = time.time()
+            if not self._net_since:
+                self._net_since = now
+            if now - self._net_since > 300:
+                logger.error(f"❌ Telegram недоступний понад 5 хв: {text[:150]}")
+                self._net_since = now
+            else:
+                logger.warning(f"⚠️ Telegram недоступний, повтор: {text[:150]}")
+            time.sleep(3)
+            return True
         elif 'terminated by other getUpdates request' in text:
             logger.warning("⚠️ Ще працює стара копія бота (під час оновлення), чекаємо, поки вона зупиниться")
             time.sleep(5)
@@ -241,7 +266,7 @@ class _KeepPollingExceptionHandler(telebot.ExceptionHandler):
         return True
 
 
-bot = telebot.TeleBot(BOT_TOKEN, threaded=True, exception_handler=_KeepPollingExceptionHandler())
+bot = telebot.TeleBot(BOT_TOKEN, threaded=True, num_threads=4, exception_handler=_KeepPollingExceptionHandler())
 
 # 🌐 Локалізація (uk / en / ru)
 import i18n
@@ -12869,6 +12894,7 @@ def api_execute_command():
 
         # Виконуємо команду й забираємо її відповідь, щоб показати у веб-застосунку
         _webapp_capture.buf = []
+        _webapp_capture.chat_id = chat_id
         try:
             handler(fake_message)
             replies = list(_webapp_capture.buf)
@@ -12891,7 +12917,8 @@ _send_message_before_capture = bot.send_message
 
 def _send_message_with_capture(chat_id, text, *args, **kwargs):
     buf = getattr(_webapp_capture, 'buf', None)
-    if buf is not None:
+    # Перехоплюємо лише відповідь у той самий чат; оголошення в інші чати (бос тощо) йдуть як звичайно
+    if buf is not None and str(chat_id) == str(getattr(_webapp_capture, 'chat_id', chat_id)):
         buf.append(str(text))
         from types import SimpleNamespace
         return SimpleNamespace(message_id=0, chat=SimpleNamespace(id=chat_id), text=text)

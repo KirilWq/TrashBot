@@ -221,6 +221,26 @@ def _is_parse_error(e):
     return isinstance(e, ApiTelegramException) and "can't parse entities" in str(e)
 
 
+def _plain(text):
+    """Текст без розмітки: так Telegram його точно прийме (ім'я з «_» більше не глушить відповідь)."""
+    import re
+    t = _strip_markers(text) if isinstance(text, str) else text
+    if not isinstance(t, str):
+        return t
+    t = re.sub(r'\*\*|__', '', t)
+    return re.sub(r'\\([_*`\[\]().!\-])', r'\1', t)
+
+
+def _without_markup(call, text, args, kwargs):
+    """Повтор без parse_mode, коли Telegram не розібрав Markdown навіть в оригіналі."""
+    if not kwargs.get('parse_mode'):
+        return None
+    kwargs = dict(kwargs)
+    kwargs.pop('parse_mode', None)
+    logger.warning("⚠️ Telegram не розібрав розмітку, шлю відповідь без неї")
+    return call(_plain(text), *args, **kwargs)
+
+
 # ---------- підключення до бота ----------
 
 def install(bot):
@@ -239,10 +259,19 @@ def install(bot):
         try:
             return orig_send(chat_id, new_text, *args, **kwargs)
         except Exception as e:
-            if _is_parse_error(e) and new_text != _strip_markers(text):
+            if not _is_parse_error(e):
+                raise
+            if new_text != _strip_markers(text):
                 logger.warning(f"⚠️ Переклад зламав розмітку ({lang}), шлю оригінал")
-                return orig_send(chat_id, _strip_markers(text), *args, **kwargs)
-            raise
+                try:
+                    return orig_send(chat_id, _strip_markers(text), *args, **kwargs)
+                except Exception as e2:
+                    if not _is_parse_error(e2):
+                        raise
+            res = _without_markup(lambda t, *a, **k: orig_send(chat_id, t, *a, **k), new_text, args, kwargs)
+            if res is None:
+                raise
+            return res
 
     def edit_message_text(text, chat_id=None, *args, **kwargs):
         lang = current_lang(chat_id if chat_id is not None else kwargs.get('chat_id'))
@@ -254,10 +283,19 @@ def install(bot):
         except Exception as e:
             if isinstance(e, ApiTelegramException) and 'message is not modified' in str(e):
                 return None  # повторне натискання тієї ж кнопки, нічого міняти
-            if _is_parse_error(e) and new_text != _strip_markers(text):
+            if not _is_parse_error(e):
+                raise
+            if new_text != _strip_markers(text):
                 logger.warning(f"⚠️ Переклад зламав розмітку ({lang}), редагую оригіналом")
-                return orig_edit(_strip_markers(text), chat_id, *args, **kwargs)
-            raise
+                try:
+                    return orig_edit(_strip_markers(text), chat_id, *args, **kwargs)
+                except Exception as e2:
+                    if not _is_parse_error(e2):
+                        raise
+            res = _without_markup(lambda t, *a, **k: orig_edit(t, chat_id, *a, **k), new_text, args, kwargs)
+            if res is None:
+                raise
+            return res
 
     def answer_callback_query(callback_query_id, text=None, *args, **kwargs):
         if text:

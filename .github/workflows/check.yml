@@ -5,12 +5,21 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: trash
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-      - run: pip install pyflakes
+          python-version-file: '.python-version'
+      - run: pip install pyflakes -r requirements.txt
       - name: Syntax
         run: python -m py_compile *.py
       - name: Undefined names
@@ -19,3 +28,9 @@ jobs:
           if grep -E "undefined name|undefined local" pyflakes.txt; then exit 1; fi
       - name: Locales
         run: python tests/check_locales.py
+      - name: All commands (smoke test)
+        env:
+          DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
+          BOT_TOKEN: '123456:FAKE'
+          PORT: '18080'
+        run: timeout 600 python tests/smoke_test.py .
