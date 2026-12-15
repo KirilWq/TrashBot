@@ -345,10 +345,51 @@ async function loadShop() {
     }
 }
 
+async function loadNyEvent() {
+    try {
+        const response = await apiFetch(`${API_BASE}/ny-event`);
+        const data = await response.json();
+        return data.success ? data.data : null;
+    } catch (error) {
+        console.error('Error loading New Year event:', error);
+        return null;
+    }
+}
+
+function renderNyEvent(ny) {
+    const box = document.getElementById('nyEvent');
+    if (!box) return;
+    if (!ny || !ny.active) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+    }
+    const marks = { claimed: '✅', ready: '🎁', locked: '🔒' };
+    const rows = ny.tiers.map(t =>
+        `<div class="ny-tier ny-${t.state}">${marks[t.state]} ${t.need} ❄️ → ${escapeHtml(t.label)}</div>`).join('');
+    const anyReady = ny.tiers.some(t => t.state === 'ready');
+    box.style.display = 'block';
+    box.innerHTML = `
+        <div class="ny-title">🎄 Новорічний івент</div>
+        <div class="ny-flakes">❄️ Твої сніжинки: ${ny.flakes}</div>
+        ${rows}
+        ${anyReady ? '<button class="btn btn-primary" onclick="claimNy()">🎁 Забрати мої нагороди</button>' : ''}
+    `;
+}
+
+function eventSkinButton(skin, ny) {
+    const tier = ny && ny.active ? ny.tiers.find(t => t.skin === skin.name) : null;
+    if (!tier) return '<button class="btn" disabled>🎄 Лише за івент</button>';
+    if (tier.state === 'claimed') return '<button class="btn" disabled>✅ Забрано</button>';
+    if (tier.state === 'ready') return `<button class="btn btn-primary" onclick="claimNy()">🎁 Забрати за ${tier.need} ❄️</button>`;
+    return `<button class="btn" disabled>🔒 ${tier.need} ❄️ (у тебе ${ny.flakes})</button>`;
+}
+
 async function loadSkins() {
     try {
-        const response = await apiFetch(`${API_BASE}/skins`);
+        const [response, ny] = await Promise.all([apiFetch(`${API_BASE}/skins`), loadNyEvent()]);
         const data = await response.json();
+        renderNyEvent(ny);
 
         const container = document.getElementById('shopSkins');
         container.innerHTML = '';
@@ -363,7 +404,7 @@ async function loadSkins() {
                     <div class="desc">${skin.description}</div>
                     <div class="price">${skin.rarity === 'event' ? '❄️' : '💰 ' + skin.price}</div>
                     ${skin.rarity === 'event'
-                        ? '<button class="btn" disabled>🎄 Лише за івент</button>'
+                        ? eventSkinButton(skin, ny)
                         : `<button class="btn btn-primary" onclick="buySkin('${skin.name}', ${skin.price})">Купити</button>`}
                 `;
                 container.appendChild(skinEl);
@@ -371,6 +412,36 @@ async function loadSkins() {
         }
     } catch (error) {
         console.error('Error loading skins:', error);
+    }
+}
+
+let nyClaiming = false;
+async function claimNy() {
+    if (nyClaiming) return;
+    nyClaiming = true;
+    try {
+        const response = await apiFetch(`${API_BASE}/ny-claim`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: userData.chat_id || -1 })
+        });
+        const data = await response.json();
+        if (data.success && data.got && data.got.length) {
+            tg.showAlert('🎉 Нагороди отримано:\n' + data.got.map(g => '• ' + g).join('\n') +
+                '\n\nСкін можна одягнути у вкладці «Інвентар».');
+            loadUserData();
+            loadMySkins();
+        } else if (data.success) {
+            tg.showAlert('❄️ Поки нічого забрати.');
+        } else {
+            tg.showAlert('❌ ' + (data.message || 'Не вдалося забрати нагороди'));
+        }
+    } catch (error) {
+        console.error('Error claiming New Year rewards:', error);
+        tg.showAlert('❌ Не вдалося забрати нагороди');
+    } finally {
+        nyClaiming = false;
+        loadSkins();
     }
 }
 

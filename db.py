@@ -8034,6 +8034,12 @@ def mark_gift_sent(gift_key):
     return bool(n)
 
 
+def user_hryak_chats(user_id):
+    """chat_id усіх хряків гравця."""
+    rows = _q('SELECT chat_id FROM hryaky WHERE user_id = %s', (user_id,), fetch='all')
+    return [int(r[0]) for r in (rows or []) if r[0]]
+
+
 def all_hryak_owners():
     """(user_id, chat_id) усіх хряків."""
     rows = _q('SELECT user_id, chat_id FROM hryaky', fetch='all')

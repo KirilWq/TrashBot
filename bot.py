@@ -11426,9 +11426,34 @@ def ny_claim(user_id, chat_id, event):
         elif kind == 'skin':
             skin = get_skin_by_name(value)
             if skin:
-                buy_skin(user_id, chat_id, skin['id'])
+                # Сніжинки спільні для всіх чатів, тож і скін видаємо в усі чати з хряком
+                # (і в той, де забрали, зокрема веб-застосунок без чату, chat_id -1)
+                for cid in ny_skin_chats(user_id, chat_id):
+                    buy_skin(user_id, cid, skin['id'])
         got.append(label)
     return got
+
+
+def ny_skin_chats(user_id, chat_id):
+    chats = {int(chat_id)}
+    try:
+        chats.update(_db.user_hryak_chats(user_id))
+    except Exception as e:
+        logger.error(f"❌ ny_skin_chats: {e}")
+    return chats
+
+
+def ny_ladder_state(user_id, event):
+    """Сніжинки гравця і стан кожної сходинки (для веб-застосунку)."""
+    progress = get_user_event_progress(user_id, event['id'])
+    flakes = int(progress['progress']) if progress else 0
+    claimed = ny_claimed_tiers(user_id, event, progress)
+    tiers = []
+    for i, (need, kind, value, label) in enumerate(NY_LADDER):
+        state = 'claimed' if i in claimed else ('ready' if flakes >= need else 'locked')
+        tiers.append({'need': need, 'label': label, 'state': state,
+                      'skin': value if kind == 'skin' else None})
+    return flakes, tiers
 
 
 def _ny_card_data(user_id, chat, player, event):
@@ -12438,6 +12463,47 @@ def api_buy_skin():
     except Exception as e:
         logger.error(f"API /buy-skin error: {e}", exc_info=True)
         return jsonify({'success': False, 'message': str(e)}), 500
+
+@flask_app.route('/api/webapp/ny-event', methods=['GET'])
+def api_ny_event():
+    """🎄 Новорічна драбина для веб-застосунку: сніжинки і стан сходинок."""
+    try:
+        user_id = webapp_user_id()
+        if not user_id:
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        event = christmas_event()
+        if not event:
+            return jsonify({'success': True, 'data': {'active': False}}), 200
+        flakes, tiers = ny_ladder_state(user_id, event)
+        lang = i18n.get_lang(user_id)
+        for t in tiers:
+            t['label'] = i18n.translate(t['label'], lang)
+        return jsonify({'success': True, 'data': {'active': True, 'flakes': flakes, 'tiers': tiers}}), 200
+    except Exception as e:
+        logger.error(f"API /ny-event error: {e}", exc_info=True)
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@flask_app.route('/api/webapp/ny-claim', methods=['POST'])
+def api_ny_claim():
+    """🎁 Забрати всі досягнуті сходинки новорічної драбини (скіни, монети, предмети)."""
+    try:
+        user_id = webapp_user_id()
+        if not user_id:
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        data = request.get_json(silent=True) or {}
+        chat_id = int(data.get('chat_id') or -1)
+        event = christmas_event()
+        if not event:
+            return jsonify({'success': False, 'message': '❄️ Новорічний івент уже закінчився.'}), 400
+        got = ny_claim(user_id, chat_id, event)
+        lang = i18n.get_lang(user_id)
+        logger.info(f"WebApp ny-claim: user_id={user_id}, chat_id={chat_id}, got={got}")
+        return jsonify({'success': True, 'got': [i18n.translate(g, lang) for g in got]}), 200
+    except Exception as e:
+        logger.error(f"API /ny-claim error: {e}", exc_info=True)
+        return jsonify({'success': False, 'message': str(e)}), 500
+
 
 @flask_app.route('/api/webapp/equip-skin', methods=['POST'])
 def api_equip_skin():
