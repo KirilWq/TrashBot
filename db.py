@@ -7580,18 +7580,15 @@ def withdraw_from_casino(casino_id, amount):
 
     cursor = conn.cursor()
     try:
-        cursor.execute('SELECT casino_coins FROM private_casinos WHERE id = %s', (casino_id,))
-        row = cursor.fetchone()
-        
-        if not row or row[0] < amount:
-            return False
-        
+        # Один запит: два швидкі виводи не віддадуть більше, ніж є в казино
         cursor.execute('''
             UPDATE private_casinos SET casino_coins = casino_coins - %s
-            WHERE id = %s
-        ''', (amount, casino_id))
+            WHERE id = %s AND casino_coins >= %s
+            RETURNING casino_coins
+        ''', (amount, casino_id, amount))
+        row = cursor.fetchone()
         conn.commit()
-        return True
+        return bool(row)
     except Exception as e:
         logger.error(f"❌ Помилка виводу з казино: {e}")
         conn.rollback()

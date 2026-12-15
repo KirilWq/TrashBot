@@ -28,6 +28,7 @@ def get_quiz_question(question_id):
     return None
 from db import (
     init_db, load_from_db, list_hryaky, spend_coins, ensure_big_update_tables,
+    claim_cooldown, release_cooldown,
     set_buff, get_buff, take_buff, war_battle, get_expired_wars, get_war_top_contributors,
     claimed_event_tiers, claim_event_tier, mark_gift_sent, all_hryak_owners, save_hryak_to_db, save_stats_record, save_warns_record,
     save_spam_record, save_manual_users_to_db, get_hryak_from_db,
@@ -198,6 +199,11 @@ def escape_md_legacy(text):
 # Ініціалізація бази даних
 init_db()
 logger.info("✅ База даних підключена")
+try:
+    import pigs as _pigs_init
+    _pigs_init.init_tables()  # таблиця pig_daily одразу, а не з фонового потоку (/pigtime на новій базі)
+except Exception as _e:
+    logger.error(f"❌ pig_daily init: {_e}")
 
 # Дублікати івентів більше не чистимо на кожному старті: init_db їх не створює,
 # а видалення івенту стирало б прогрес гравців у ньому.
@@ -1242,7 +1248,7 @@ def name_hryak(message):
         hryak['name'] = new_name
         save_hryak(hryak)
         
-        bot.reply_to(message, f"✅ Хряка перейменовано на **{new_name}**", parse_mode="Markdown")
+        bot.reply_to(message, f"✅ Хряка перейменовано на **{escape_md_legacy(new_name)}**", parse_mode="Markdown")
         logger.info(f"✅ /name успішно: {new_name}")
     except Exception as e:
         logger.error(f"❌ Помилка /name: {e}", exc_info=True)
@@ -1545,8 +1551,21 @@ def duel_accept_callback(call):
         bot.answer_callback_query(call.id, f"⏳ Ти ще в кулдауні! Залишилось: {hours_left} год {minutes_left} хв", show_alert=True)
         return
 
+    # Кулдаун обох гравців «займається» одним запитом: два різні виклики за секунду не дадуть двох дуелей
+    ok_c, _ = claim_cooldown(challenger_id, chat_id, 'duel', DUEL_COOLDOWN, now)
+    if not ok_c:
+        bot.answer_callback_query(call.id, "⏳ Викликач ще в кулдауні!", show_alert=True)
+        return
+    ok_o, _ = claim_cooldown(opponent_id, chat_id, 'duel', DUEL_COOLDOWN, now)
+    if not ok_o:
+        release_cooldown(challenger_id, chat_id, 'duel', now)
+        bot.answer_callback_query(call.id, "⏳ Ти ще в кулдауні!", show_alert=True)
+        return
+
     # Один виклик — одна дуель: два швидкі натискання «Прийняти» не зіграють її двічі
     if not mark_gift_sent(f"duel:{chat_id}:{call.message.message_id}"):
+        release_cooldown(challenger_id, chat_id, 'duel', now)
+        release_cooldown(opponent_id, chat_id, 'duel', now)
         bot.answer_callback_query(call.id, "⚔️ Цю дуель уже прийнято.", show_alert=True)
         return
 
@@ -2031,7 +2050,7 @@ def duelteambattle_cmd(message):
         
         text = f"""⚔️ **КОМАНДНА ДУЕЛЬ**
 
-🐗 {hryak['name']} ({hryak['weight']} кг) створює команду!
+🐗 {escape_md_legacy(hryak['name'])} ({hryak['weight']} кг) створює команду!
 
 Щоб приєднатися, натисни кнопку нижче.
 Перший до 3 гравців формує команду 1.
@@ -5899,9 +5918,9 @@ def breed_cmd(message):
             return
 
         # Списуємо монети
-        from db import update_user_currency
-        new_coins = max(0, user_currency.get('coins', 0) - 100)
-        update_user_currency(user_id, chat_id, coins=new_coins)
+        if spend_coins(user_id, chat_id, 100) is None:
+            bot.reply_to(message, "❌ Недостатньо монет! Потрібно 100 монет.")
+            return
 
         # Схрещуємо
         result = breed_hryaks(user_id, partner_id, chat_id, father_hryak, mother_hryak)
@@ -5996,7 +6015,7 @@ def genes_cmd(message):
 
         text = f"""🧬 **ГЕНИ ХРЯКА**
 
-🐷 {hryak['name']}
+🐷 {escape_md_legacy(hryak['name'])}
 {color_emoji} Колір: {COLOR_TYPES.get(genes['color_type'] if genes else 'normal', {}).get('name', 'Звичайний')}
 {rarity_emoji} Рідкість: {GENE_RARITIES.get(genes['gene_rarity'] if genes else 'C', {}).get('name', 'Звичайний')}
 
@@ -6072,14 +6091,10 @@ def child_marry_cmd(message):
             bot.reply_to(message, "❌ Діти не знайдені!")
             return
         
-        # Перевіряємо баланс
-        currency = get_user_currency(user_id, chat_id)
-        if currency['coins'] < 100:
+        # Списуємо 100 монет одним запитом (подвійне натискання не спише двічі)
+        if spend_coins(user_id, chat_id, 100) is None:
             bot.reply_to(message, f"❌ Недостатньо монет! Потрібно 100")
             return
-        
-        # Знімаємо монети
-        update_user_currency(user_id, chat_id, coins=currency['coins'] - 100)
         
         # Створюємо онука
         grandchild_weight = max(1, int((child1['weight'] + child2['weight']) / 2) + random.randint(-5, 5))
@@ -6166,7 +6181,9 @@ def child_train_cmd(message):
             return
 
         # Знімаємо монети
-        update_user_currency(user_id, chat_id, coins=currency['coins'] - 50)
+        if spend_coins(user_id, chat_id, 50) is None:  # одним запитом, без подвійного списання
+            bot.reply_to(message, "❌ Недостатньо монет!")
+            return
 
         # Збільшуємо вагу
         new_weight = child['weight'] + 5
@@ -6454,7 +6471,9 @@ def child_stamina_upgrade_cmd(message):
             return
         
         # Списуємо монети
-        update_user_currency(user_id, chat_id, coins=currency['coins'] - upgrade_cost)
+        if spend_coins(user_id, chat_id, upgrade_cost) is None:  # одним запитом, без подвійного списання
+            bot.reply_to(message, "❌ Недостатньо монет!")
+            return
         
         # Покращуємо витривалість
         result = upgrade_child_stamina(user_id, chat_id)
@@ -6860,56 +6879,6 @@ def sacrifice_child_cmd(message):
         bot.reply_to(message, f"❌ Помилка: {e}")
 
 
-@bot.message_handler(commands=['childmarry'])
-def child_marry_cmd(message):
-    """Одруження дітей"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-    
-    try:
-        parts = message.text.split()
-        
-        if len(parts) < 3:
-            bot.reply_to(message, "❌ Використання: /childmarry <ID1> <ID2>\n\nОдружити двох дітей (створити онука)")
-            return
-        
-        child1_id = int(parts[1])
-        child2_id = int(parts[2])
-        
-        # Перевіряємо чи це діти користувача
-        child1 = get_child(child1_id, chat_id)
-        child2 = get_child(child2_id, chat_id)
-        
-        if not child1 or child1['user_id'] != user_id:
-            bot.reply_to(message, "❌ Перша дитина не твоя!")
-            return
-        
-        if not child2 or child2['user_id'] != user_id:
-            bot.reply_to(message, "❌ Друга дитина не твоя!")
-            return
-        
-        # Одружуємо
-        result = marry_children(child1_id, child2_id, user_id, chat_id)
-        
-        if result:
-            bot.reply_to(message, f"""💕 **ВЕСІЛЛЯ ВІДБУЛОСЯ!**
-
-{child1['name']} + {child2['name']}
-
-👶 Народився онук: **{child1['name'][:3]}-{child2['name'][:3]}-F1**
-⚖️ Вага онука: {result['weight']} кг
-
-Тепер ти можеш виховувати онука!""")
-        else:
-            bot.reply_to(message, "❌ Помилка одруження! Можливо діти однакові?")
-    
-    except ValueError:
-        bot.reply_to(message, "❌ Невірний ID дитини!")
-    except Exception as e:
-        logger.error(f"❌ Помилка /childmarry: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
 @bot.message_handler(commands=['pregnancies'])
 def pregnancies_cmd(message):
     """Показати вагітності в чаті"""
@@ -7141,7 +7110,9 @@ ID турніру: {tournament_id}
                 return
 
             # Знімаємо вхідний внесок
-            update_user_currency(user_id, chat_id, coins=currency['coins'] - active_tournament['entry_fee'])
+            if spend_coins(user_id, chat_id, active_tournament['entry_fee']) is None:  # одним запитом, без подвійного списання
+                bot.reply_to(message, "❌ Недостатньо монет!")
+                return
 
             # Приєднуємо до турніру
             if join_tournament(active_tournament['id'], user_id, chat_id, hryak['weight']):
@@ -7293,7 +7264,9 @@ def create_guild_cmd(message):
             return
         
         # Знімаємо кошти
-        update_user_currency(user_id, chat_id, coins=currency['coins'] - GUILD_CREATE_COST)
+        if spend_coins(user_id, chat_id, GUILD_CREATE_COST) is None:  # одним запитом, без подвійного списання
+            bot.reply_to(message, "❌ Недостатньо монет!")
+            return
         
         # Створюємо гільдію
         guild_id = create_guild(chat_id, guild_name, user_id, description)
@@ -7726,7 +7699,9 @@ def contribute_cmd(message):
             return
         
         # Знімаємо кошти і додаємо до гільдії
-        update_user_currency(user_id, chat_id, coins=currency['coins'] - amount)
+        if spend_coins(user_id, chat_id, amount) is None:  # одним запитом, без подвійного списання
+            bot.reply_to(message, "❌ Недостатньо монет!")
+            return
         
         # Додаємо до скарбниці гільдії (тут поки просто оновлюємо XP)
         update_guild_xp(user_guild['id'], amount)
@@ -7975,19 +7950,21 @@ def guild_withdraw_coins_cmd(message):
             conn.close()
             return
 
-        # Виводимо монети
+        # Виводимо монети одним запитом: лише якщо в скарбниці досі вистачає
         cursor.execute('''
-            UPDATE guilds SET coins = coins - %s WHERE id = %s
-        ''', (amount, user_guild['id']))
-
-        # Додаємо гравцю
-        current_currency = get_user_currency(user_id, chat_id)
-        new_coins = current_currency.get('coins', 0) + amount
-        update_user_currency(user_id, chat_id, coins=new_coins)
-
+            UPDATE guilds SET coins = coins - %s WHERE id = %s AND coins >= %s RETURNING coins
+        ''', (amount, user_guild['id'], amount))
+        left = cursor.fetchone()
         conn.commit()
         cursor.close()
         conn.close()
+        if not left:
+            bot.reply_to(message, "❌ Недостатньо монет в скарбниці!")
+            return
+        guild_coins = int(left[0]) + amount
+
+        # Додаємо гравцю
+        add_coins(user_id, chat_id, amount, apply_skin_bonus=False)
 
         bot.reply_to(message, f"""✅ **ВИВЕДЕНО МОНЕТИ!**
 
@@ -8453,7 +8430,9 @@ def guild_donate_coins_cmd(message):
             return
 
         # Списуємо монети
-        update_user_currency(user_id, chat_id, coins=currency['coins'] - coins)
+        if spend_coins(user_id, chat_id, coins) is None:  # одним запитом, без подвійного списання
+            bot.reply_to(message, "❌ Недостатньо монет!")
+            return
 
         username = message.from_user.username or message.from_user.first_name or str(user_id)
         if donate_coins_to_chest(user_guild['id'], user_id, coins, username):
@@ -8795,7 +8774,9 @@ def guild_boss_spawn_cmd(message):
             return
         
         # Списуємо монети
-        update_user_currency(user_id, chat_id, coins=currency['coins'] - 1000)
+        if spend_coins(user_id, chat_id, 1000) is None:  # одним запитом, без подвійного списання
+            bot.reply_to(message, "❌ Недостатньо монет!")
+            return
         
         boss_id = spawn_guild_boss(boss_name, boss_level, health, damage, reward_coins, reward_xp, user_guild['id'])
         
@@ -9118,13 +9099,17 @@ def guild_buy_warrior_cmd(message):
             conn.close()
             return
 
-        # Списуємо монети з гільдії
+        # Списуємо монети з гільдії одним запитом (лише якщо досі вистачає)
         cursor.execute('''
-            UPDATE guilds SET coins = coins - %s WHERE id = %s
-        ''', (total_cost, user_guild['id']))
+            UPDATE guilds SET coins = coins - %s WHERE id = %s AND coins >= %s RETURNING coins
+        ''', (total_cost, user_guild['id'], total_cost))
+        paid = cursor.fetchone()
         conn.commit()
         cursor.close()
         conn.close()
+        if not paid:
+            bot.reply_to(message, "❌ Недостатньо монет в гільдії!")
+            return
 
         # Купуємо воїнів
         if buy_warrior(user_guild['id'], warrior_type, quantity):
@@ -9712,7 +9697,8 @@ def item_trades_cmd(message):
     user_id = message.from_user.id
     
     try:
-        trades = get_pending_trades(user_id)
+        from db import get_pending_item_trades
+        trades = get_pending_item_trades(user_id)
         
         if not trades:
             bot.reply_to(message, "📭 Немає активних трейдів предметами!")
@@ -9898,7 +9884,9 @@ def casino_create_cmd(message):
             return
         
         # Списуємо монети за створення
-        update_user_currency(user_id, chat_id, coins=currency['coins'] - 500)
+        if spend_coins(user_id, chat_id, 500) is None:  # одним запитом, без подвійного списання
+            bot.reply_to(message, "❌ Недостатньо монет!")
+            return
         
         # Створюємо казино
         casino_id = create_casino(user_id, chat_id, casino_name, initial_coins)
@@ -9996,7 +9984,9 @@ def casino_deposit_cmd(message):
             return
         
         # Списуємо монети
-        update_user_currency(user_id, chat_id, coins=currency['coins'] - amount)
+        if spend_coins(user_id, chat_id, amount) is None:  # одним запитом, без подвійного списання
+            bot.reply_to(message, "❌ Недостатньо монет!")
+            return
         
         # Вносимо до казино
         if deposit_to_casino(casino['id'], amount):
@@ -10044,9 +10034,8 @@ def casino_withdraw_cmd(message):
         
         # Виводимо з казино
         if withdraw_from_casino(casino['id'], amount):
-            # Додаємо монети гравцю
-            currency = get_user_currency(user_id, chat_id)
-            update_user_currency(user_id, chat_id, coins=currency['coins'] + amount)
+            # Додаємо монети гравцю (одним запитом; казино списане атомарно)
+            add_coins(user_id, chat_id, amount, apply_skin_bonus=False)
             
             bot.reply_to(message, f"""✅ **ВИВЕДЕНО З КАЗИНО!**
 
@@ -10206,9 +10195,9 @@ def casino_play_cmd(message):
             bot.reply_to(message, f"❌ Максимальна ставка: {casino['max_bet']} монет")
             return
 
-        # Перевірка балансу гравця
+        # Ставка списується одразу одним запитом (ставки не обмежуються, лише без подвійного списання)
         currency = get_user_currency(user_id, chat_id)
-        if currency.get('coins', 0) < bet_amount:
+        if spend_coins(user_id, chat_id, bet_amount) is None:
             bot.reply_to(message, "❌ Недостатньо монет!")
             return
 
@@ -10224,17 +10213,19 @@ def casino_play_cmd(message):
 
         if not result:
             logger.error(f"❌ play_casino_game returned None for user {user_id}, casino {casino['id']}")
+            add_coins(user_id, chat_id, bet_amount, apply_skin_bonus=False)  # повертаємо ставку
             bot.reply_to(message, "❌ Помилка гри! Перевірте логи.")
             return
 
         if result.get('result') == 'Недостатньо монет в казино':
+            add_coins(user_id, chat_id, bet_amount, apply_skin_bonus=False)  # повертаємо ставку
             bot.reply_to(message, "❌ В казино недостатньо монет для виплати!\nПоповни казино: /casino_deposit")
             return
 
         # Оновлюємо баланс гравця
         if result.get('win'):
+            add_coins(user_id, chat_id, result['amount'], apply_skin_bonus=False)
             new_coins = currency['coins'] - bet_amount + result['amount']
-            update_user_currency(user_id, chat_id, coins=new_coins)
 
             text = f"""🎰 ГРА В КАЗИНО
 
@@ -10252,7 +10243,6 @@ def casino_play_cmd(message):
                 pass
         else:
             new_coins = currency['coins'] - bet_amount
-            update_user_currency(user_id, chat_id, coins=new_coins)
 
             text = f"""🎰 ГРА В КАЗИНО
 
