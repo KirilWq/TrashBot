@@ -596,6 +596,27 @@ body {
     min-height: 32px;
 }
 
+.effects {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin: 4px 0 10px;
+    text-align: left;
+}
+
+.effect {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--tg-theme-text-color);
+    background: rgba(127, 127, 127, 0.12);
+    border-radius: 6px;
+    padding: 3px 6px;
+}
+
+.item-details .effects {
+    margin: 4px 0 0;
+}
+
 .shop-item .price, .skin-item .price {
     font-size: 16px;
     font-weight: 800;

@@ -299,6 +299,12 @@ function loadTabData(tabId) {
     }
 }
 
+// Що дає скін або предмет: рядки з сервера (item_info.py)
+function effectsHtml(effects) {
+    if (!effects || !effects.length) return '';
+    return `<div class="effects">${effects.map(e => `<div class="effect">${escapeHtml(e)}</div>`).join('')}</div>`;
+}
+
 async function loadShop() {
     try {
         const response = await apiFetch(`${API_BASE}/shop`);
@@ -314,7 +320,7 @@ async function loadShop() {
                 itemEl.innerHTML = `
                     <div class="icon">${item.name.split(' ')[0]}</div>
                     <div class="name">${item.name}</div>
-                    <div class="desc">${item.description}</div>
+                    ${item.effects && item.effects.length ? effectsHtml(item.effects) : `<div class="desc">${item.description}</div>`}
                     <div class="price">💰 ${item.price}</div>
                     <button class="btn btn-primary" onclick="buyItem('${item.item_id}', ${item.price})">Купити</button>
                 `;
@@ -388,6 +394,7 @@ async function loadSkins() {
                     <div class="icon">${skin.icon}</div>
                     <div class="name">${skin.display_name}</div>
                     <div class="desc">${skin.description}</div>
+                    ${effectsHtml(skin.effects)}
                     <div class="price">${skin.rarity === 'event' ? '❄️' : '💰 ' + skin.price}</div>
                     ${skin.rarity === 'event'
                         ? eventSkinButton(skin, ny)
@@ -460,7 +467,8 @@ async function loadInventory() {
                         <span class="item-icon">${item.icon || '📦'}</span>
                         <div class="item-details">
                             <span class="item-name">${item.name}</span>
-                            <span class="item-quantity">x${item.quantity}${item.description ? ' — ' + item.description : ''}</span>
+                            <span class="item-quantity">x${item.quantity}${item.effects && item.effects.length ? '' : (item.description ? ' — ' + item.description : '')}</span>
+                            ${effectsHtml(item.effects)}
                         </div>
                     </div>
                     <button class="btn btn-primary" style="width: auto; padding: 8px 16px;" onclick="useItem('${item.item_id}')">Використати</button>
@@ -530,6 +538,7 @@ async function loadMySkins() {
                             <span class="item-quantity">
                                 ${isEquipped ? '✅ Одягнуто' : 'У власності'}
                             </span>
+                            ${effectsHtml(skin.effects)}
                         </div>
                     </div>
                     ${!isEquipped ? 
@@ -547,6 +556,7 @@ async function loadMySkins() {
                         <div class="item-details">
                             <span class="item-name">🐷 Класичний</span>
                             <span class="item-quantity">✅ Одягнуто (за замовчуванням)</span>
+                            ${effectsHtml(['👀 Лише вигляд, без бонусів'])}
                         </div>
                     </div>
                     <button class="btn" disabled style="width: auto; padding: 8px 16px; background: #4caf50; color: white;" disabled>Одягнуто</button>

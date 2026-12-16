@@ -345,6 +345,7 @@ def add_xp(user_id, chat_id, amount, apply_skin_bonus=True):
         grant_level_rewards(user_id, chat_id)
     return final
 from i18n import no_translate
+import item_info
 i18n.install(bot)
 
 # Дозволити відповідати без повідомлення (уникає помилок 400)
@@ -3809,6 +3810,7 @@ HELP_SECTIONS = [
         ('shop', "Магазин"), ('buy', "Купити предмет"),
         ('inventory', "Інвентар"), ('use', "Використати предмет"),
         ('skins', "Мої скіни"), ('buyskin', "Купити скін"), ('equipskin', "Одягнути скін"),
+        ('iteminfo', "Що дає кожен скін і предмет"),
         ('trade', "Обмін монетами"), ('trades', "Активні трейди"),
         ('item_trade', "Обмін предметами"), ('skintrade', "Обмін скінами"),
         ('convert', "Обміняти монети на CRYPTO"), ('crypto', "Крипто-баланс"),
@@ -4574,13 +4576,15 @@ def shop_cmd(message):
         
         text = "🏪 **МАГАЗИН**\n\n"
         for item in items:
-            text += f"`{item['item_id']}` - {item['name']} - {item['description']}\n"
+            text += f"`{item['item_id']}` - {item['name']}\n"
+            text += f"  {item_info.item_effect_line(item)}\n"
             text += f"  _Ціна: {item['price']} {item['price_currency']}_\n\n"
 
         text += "**Команди:**\n"
         text += "/buy <item_id> - купити предмет\n"
         text += "/inventory - твій інвентар\n"
-        text += "/use <item_id> - використати предмет\n\n"
+        text += "/use <item_id> - використати предмет\n"
+        text += "/iteminfo - що дає кожен скін і предмет\n\n"
         text += "**Приклад:** `/buy vitamins`"
         
         bot.reply_to(message, text, parse_mode="Markdown")
@@ -4691,6 +4695,7 @@ def inventory_cmd(message):
                     item_id_safe = escape_markdown(inv_item['item_id'])
                     item_name_safe = escape_markdown(item['name'])
                     text += "\\- {} x{} `\\(ID: {}\\)`\n".format(item_name_safe, inv_item['quantity'], item_id_safe)
+                    text += "  {}\n".format(escape_markdown(item_info.item_effect_line(item)))
                     if inv_item['expires_at']:
                         expires = inv_item['expires_at'] - int(time.time())
                         hours = expires // 3600
@@ -4705,11 +4710,13 @@ def inventory_cmd(message):
                 display_name = escape_markdown(skin['display_name'])
                 skin_name_safe = escape_markdown(skin['name'])
                 text += "{} {} {} \\/{}\n".format(skin['icon'], display_name, equipped, skin_name_safe)
+                text += "  {}\n".format(escape_markdown(item_info.skin_short(skin)))
             text += "\n"
 
         text += "\\*Команди:\\*\n"
         text += "/use \\<item_id\\> \\- використати предмет\n"
         text += "/equipskin \\<назва\\> \\- одягнути скін\n"
+        text += "/iteminfo \\- що дає кожен скін і предмет\n"
         text += "/item_trade \\<предмет\\> \\<кількість\\> \\- трейд предметом\n\n"
         text += "Приклад: `/equipskin classic`"
 
@@ -10875,8 +10882,7 @@ def skins_cmd(message):
 💰 Ціна: {"лише за новорічний івент ❄️" if skin['rarity'] == EVENT_ONLY_RARITY else str(skin['price']) + " монет"}
 ⭐ Рідкість: {skin['rarity'].upper()} {rarity_emoji}"""
             
-            if skin['bonus_type']:
-                text += f"\n🎁 Бонус: +{skin['bonus_value']}% до {skin['bonus_type']}"
+            text += "\n\n🎁 *Що дає (коли одягнений):*\n" + "\n".join(item_info.skin_effect_lines(skin))
             
             # Перевіряємо чи має користувач цей скін
             user_has = has_skin(user_id, chat_id, skin['id'])
@@ -10900,6 +10906,7 @@ def skins_cmd(message):
             for skin in user_skins:
                 equipped = "✅ " if skin['equipped'] else ""
                 text += f"{equipped}{skin['icon']} **{skin['display_name']}** - {skin['description']}\n"
+                text += "  " + "\n  ".join(item_info.skin_effect_lines(skin)) + "\n"
             
             text += "\n**Використання:**\n/equipskin <назва> - одягнути скін"
             bot.reply_to(message, text, parse_mode="Markdown")
@@ -10911,13 +10918,59 @@ def skins_cmd(message):
                 rarity_emoji = "⚪" if skin['rarity'] == 'common' else "🟢" if skin['rarity'] == 'rare' else "🔵" if skin['rarity'] == 'epic' else "🟣" if skin['rarity'] == 'legendary' else "🟡"
                 price_text = "лише за новорічний івент ❄️" if skin['rarity'] == EVENT_ONLY_RARITY else f"{skin['price']} монет"
                 text += f"{skin['icon']} **{skin['display_name']}** - {price_text} {rarity_emoji}\n"
-                text += f"  _{skin['description']}_\n\n"
+                text += f"  _{skin['description']}_\n"
+                text += "  " + "\n  ".join(item_info.skin_effect_lines(skin)) + "\n\n"
             
-            text += "**Купити:** /buyskin <назва>\n**Одягнути:** /equipskin <назва>"
+            text += "**Купити:** /buyskin <назва>\n**Одягнути:** /equipskin <назва>\n**Що дають предмети:** /iteminfo"
             bot.reply_to(message, text, parse_mode="Markdown")
     
     except Exception as e:
         logger.error(f"❌ Помилка /skins: {e}", exc_info=True)
+        bot.reply_to(message, f"❌ Помилка: {e}")
+
+
+@bot.message_handler(commands=['iteminfo', 'skininfo'])
+def item_info_cmd(message):
+    """Що дає кожен скін і предмет (або один, якщо вказано назву)"""
+    chat_id = message.chat.id
+    user_id = message.from_user.id
+    try:
+        parts = message.text.split(maxsplit=1)
+        query = parts[1].strip().lower().lstrip('/') if len(parts) > 1 else ''
+        skins = get_all_skins()
+        items = get_shop_items()
+
+        if query:
+            skin = next((s for s in skins if s['name'].lower() == query), None)
+            item = next((i for i in items if i['item_id'].lower() == query), None)
+            if skin:
+                price = "лише за новорічний івент ❄️" if skin['rarity'] == EVENT_ONLY_RARITY else f"{skin['price']} монет"
+                text = f"*{escape_md_legacy(skin['display_name'])}*\n💰 {price}\n\n"
+                text += "🎁 *Що дає (коли одягнений):*\n" + "\n".join(item_info.skin_effect_lines(skin))
+                if has_skin(user_id, chat_id, skin['id']):
+                    text += f"\n\n✅ У тебе є цей скін: `/equipskin {skin['name']}`"
+                elif skin['rarity'] != EVENT_ONLY_RARITY:
+                    text += f"\n\nКупити: `/buyskin {skin['name']}`"
+            elif item:
+                text = f"{escape_md_legacy(item['name'])}\n💰 {item['price']} монет\n\n"
+                text += "🎁 *Що дає:*\n" + item_info.item_effect_line(item)
+                text += f"\n\nКупити: `/buy {item['item_id']}`\nВикористати: `/use {item['item_id']}`"
+            else:
+                text = "❌ Не знайдено такого скіна чи предмета. Список усіх: /iteminfo"
+            bot.reply_to(message, text, parse_mode="Markdown")
+            return
+
+        text = "🎨 *ЩО ДАЮТЬ СКІНИ* (діє лише одягнений)\n\n"
+        for skin in skins:
+            text += f"*{escape_md_legacy(skin['display_name'])}*\n"
+            text += "  " + "\n  ".join(item_info.skin_effect_lines(skin)) + "\n"
+        text += "\n🏪 *ЩО ДАЮТЬ ПРЕДМЕТИ* (/use)\n\n"
+        for item in items:
+            text += f"`{item['item_id']}` {item_info.item_effect_line(item)}\n"
+        text += "\nОдин скін чи предмет: `/iteminfo royal`, `/iteminfo shield`"
+        bot.reply_to(message, text, parse_mode="Markdown")
+    except Exception as e:
+        logger.error(f"❌ Помилка /iteminfo: {e}", exc_info=True)
         bot.reply_to(message, f"❌ Помилка: {e}")
 
 
@@ -10997,7 +11050,7 @@ def equip_skin_cmd(message):
         
         # Одягаємо
         if equip_skin(user_id, chat_id, skin['id']):
-            bot.reply_to(message, f"✅ Одягнуто скін: {skin['display_name']}!\n\nТвій хряк тепер виглядає як {skin['icon']}")
+            bot.reply_to(message, f"✅ Одягнуто скін: {skin['display_name']}!\n\nТвій хряк тепер виглядає як {skin['icon']}\n\n🎁 Що дає:\n" + "\n".join(item_info.skin_effect_lines(skin)))
         else:
             bot.reply_to(message, "❌ Помилка одягання!")
     
@@ -12705,6 +12758,8 @@ def api_get_shop():
     """Отримати магазин"""
     try:
         items = get_shop_items()
+        for item in items:
+            item['effects'] = [item_info.item_effect_line(item)]
         return jsonify({'success': True, 'data': items}), 200
     except Exception as e:
         logger.error(f"API /shop error: {e}")
@@ -12715,6 +12770,8 @@ def api_get_skins():
     """Отримати всі скіни"""
     try:
         skins = get_all_skins()
+        for skin in skins:
+            skin['effects'] = item_info.skin_effect_lines(skin)
         return jsonify({'success': True, 'data': skins}), 200
     except Exception as e:
         logger.error(f"API /skins error: {e}")
@@ -12730,6 +12787,10 @@ def api_get_inventory():
         chat_id = int(request.args.get('chat_id', 0))
 
         inventory = get_user_inventory(user_id, chat_id or -1)
+        shop = {i['item_id']: i for i in get_shop_items()}
+        for inv in inventory:
+            src = shop.get(inv['item_id'])
+            inv['effects'] = [item_info.item_effect_line(src)] if src else []
 
         # Also get user_items (loot/traded items)
         user_items_list = get_user_items(user_id, chat_id or -1)
@@ -12757,6 +12818,8 @@ def api_get_my_skins():
         chat_id = int(request.args.get('chat_id', 0))
 
         skins = get_user_skins(user_id, chat_id or -1)
+        for skin in skins:
+            skin['effects'] = item_info.skin_effect_lines(skin)
         return jsonify({'success': True, 'data': skins}), 200
     except Exception as e:
         logger.error(f"API /my-skins error: {e}")
