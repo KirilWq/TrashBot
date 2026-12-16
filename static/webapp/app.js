@@ -16,6 +16,12 @@ let userData = {
 };
 
 // Escape user-written text (pig names, usernames) before putting it into HTML
+// Купівля пачками в магазині
+const SHOP_PACKS = [1, 5, 10];
+const SHOP_MAX_QTY = 100;
+let currentCoins = null;
+const buyingItems = new Set();
+
 function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, ch => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -202,6 +208,8 @@ async function loadUserData() {
 
             // Update header
             document.getElementById('coins').textContent = user.coins || 0;
+            currentCoins = Number(user.coins) || 0;
+            updateShopTotals();
             document.getElementById('xp').textContent = user.xp || 0;
             document.getElementById('userLevel').textContent = `Рівень ${user.level || 1}`;
 
@@ -317,13 +325,26 @@ async function loadShop() {
             data.data.forEach(item => {
                 const itemEl = document.createElement('div');
                 itemEl.className = 'shop-item';
+                itemEl.dataset.itemId = item.item_id;
+                itemEl.dataset.price = item.price;
+                itemEl.dataset.qty = '1';
                 itemEl.innerHTML = `
                     <div class="icon">${item.name.split(' ')[0]}</div>
                     <div class="name">${item.name}</div>
                     ${item.effects && item.effects.length ? effectsHtml(item.effects) : `<div class="desc">${item.description}</div>`}
                     <div class="price">💰 ${item.price}</div>
-                    <button class="btn btn-primary" onclick="buyItem('${item.item_id}', ${item.price})">Купити</button>
+                    <div class="qty-chips">
+                        ${SHOP_PACKS.map(q => `<button type="button" class="qty-chip${q === 1 ? ' active' : ''}" data-qty="${q}">×${q}</button>`).join('')}
+                    </div>
+                    <div class="qty-stepper">
+                        <button type="button" class="qty-step" data-step="-1" aria-label="Менше">−</button>
+                        <input class="qty-input" type="number" inputmode="numeric" min="1" max="${SHOP_MAX_QTY}" value="1" aria-label="Кількість">
+                        <button type="button" class="qty-step" data-step="1" aria-label="Більше">+</button>
+                    </div>
+                    <div class="qty-total"></div>
+                    <button class="btn btn-primary buy-btn">Купити</button>
                 `;
+                bindShopItem(itemEl, item);
                 container.appendChild(itemEl);
             });
         }
@@ -776,19 +797,93 @@ function feedHryak() {
     }
 }
 
-async function buyItem(itemId, price) {
-    tg.showConfirm(`Купити предмет за ${price} монет?`, async (confirm) => {
-        if (confirm) {
-            showLoading(true);
+function clampQty(value) {
+    const n = Math.floor(Number(value));
+    if (!Number.isFinite(n) || n < 1) return 1;
+    return Math.min(n, SHOP_MAX_QTY);
+}
 
+function setShopQty(itemEl, qty, fromInput) {
+    qty = clampQty(qty);
+    itemEl.dataset.qty = String(qty);
+    const input = itemEl.querySelector('.qty-input');
+    if (input && !fromInput) input.value = qty;
+    itemEl.querySelectorAll('.qty-chip').forEach(chip => {
+        chip.classList.toggle('active', Number(chip.dataset.qty) === qty);
+    });
+    updateShopTotal(itemEl);
+}
+
+function updateShopTotal(itemEl) {
+    const qty = clampQty(itemEl.dataset.qty);
+    const price = Number(itemEl.dataset.price) || 0;
+    const total = qty * price;
+    const totalEl = itemEl.querySelector('.qty-total');
+    const btn = itemEl.querySelector('.buy-btn');
+    const short = currentCoins !== null && total > currentCoins;
+    if (totalEl) {
+        totalEl.textContent = `Разом: 💰 ${total}` + (short ? ` · не вистачає: ${total - currentCoins}` : '');
+        totalEl.classList.toggle('short', short);
+    }
+    if (btn) btn.textContent = qty > 1 ? `Купити ×${qty}` : 'Купити';
+}
+
+function updateShopTotals() {
+    document.querySelectorAll('#shopItems .shop-item').forEach(updateShopTotal);
+}
+
+function bindShopItem(itemEl, item) {
+    itemEl.querySelectorAll('.qty-chip').forEach(chip => {
+        chip.addEventListener('click', () => setShopQty(itemEl, chip.dataset.qty));
+    });
+    itemEl.querySelectorAll('.qty-step').forEach(step => {
+        step.addEventListener('click', () => setShopQty(itemEl, clampQty(itemEl.dataset.qty) + Number(step.dataset.step)));
+    });
+    const input = itemEl.querySelector('.qty-input');
+    if (input) {
+        input.addEventListener('input', () => {
+            if (input.value === '') return;
+            const n = Math.floor(Number(input.value));
+            if (n > SHOP_MAX_QTY) input.value = SHOP_MAX_QTY;
+            setShopQty(itemEl, input.value, true);
+        });
+        input.addEventListener('blur', () => setShopQty(itemEl, input.value || 1));
+    }
+    itemEl.querySelector('.buy-btn').addEventListener('click', () => {
+        buyItem(item.item_id, item.price, clampQty(itemEl.dataset.qty), item.name);
+    });
+    updateShopTotal(itemEl);
+}
+
+function newRequestId() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+
+async function buyItem(itemId, price, quantity = 1, name = '') {
+    if (buyingItems.has(itemId)) return;
+    quantity = clampQty(quantity);
+    const total = price * quantity;
+    const question = quantity > 1
+        ? `Купити ${quantity} × ${name}? Разом: ${total} монет`
+        : `Купити предмет за ${price} монет?`;
+    buyingItems.add(itemId);
+    const requestId = newRequestId();
+    try {
+        tg.showConfirm(question, async (confirm) => {
+            if (!confirm) {
+                buyingItems.delete(itemId);
+                return;
+            }
+            showLoading(true);
             try {
                 const requestBody = {
                     user_id: userData.id,
                     chat_id: userData.chat_id || -1,  // Ensure chat_id is set
-                    item_id: itemId
+                    item_id: itemId,
+                    quantity: quantity,
+                    request_id: requestId
                 };
-                
-                console.log('Buying item:', requestBody);
 
                 const response = await apiFetch(`${API_BASE}/buy-item`, {
                     method: 'POST',
@@ -797,13 +892,16 @@ async function buyItem(itemId, price) {
                 });
 
                 const data = await response.json();
-                console.log('Buy item response:', data);
 
                 if (data.success) {
-                    tg.showAlert('Куплено!');
+                    if (typeof data.balance === 'number') {
+                        currentCoins = data.balance;
+                        document.getElementById('coins').textContent = data.balance;
+                    }
+                    tg.showAlert(quantity > 1 ? `Куплено ×${quantity}. Витрачено: ${data.total ?? total} монет` : 'Куплено!');
                     loadUserData();
                     loadInventory();
-                } else {
+                } else if (!data.duplicate) {
                     tg.showAlert(data.message || 'Помилка купівлі');
                 }
             } catch (error) {
@@ -811,9 +909,14 @@ async function buyItem(itemId, price) {
                 tg.showAlert('Помилка купівлі');
             } finally {
                 showLoading(false);
+                buyingItems.delete(itemId);
             }
-        }
-    });
+        });
+    } catch (error) {
+        // showConfirm is missing or another popup is already open
+        console.error('Error opening buy confirm:', error);
+        buyingItems.delete(itemId);
+    }
 }
 
 async function buySkin(skinName, price) {

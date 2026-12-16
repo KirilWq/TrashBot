@@ -1,4 +1,5 @@
 import telebot
+import html
 import random
 import time
 import json
@@ -4568,6 +4569,85 @@ logger.info("=" * 50)
 # МАГАЗИН ТА ІНВЕНТАР
 # ============================================
 
+SHOP_PACKS = (1, 5, 10, 25)
+_shop_click_at = {}
+_shop_click_lock = threading.Lock()
+
+
+def _shop_too_fast(user_id, gap=1.2):
+    """Захист від подвійного натискання кнопки купівлі."""
+    now = time.time()
+    with _shop_click_lock:
+        if now - _shop_click_at.get(user_id, 0) < gap:
+            return True
+        _shop_click_at[user_id] = now
+        if len(_shop_click_at) > 5000:
+            _shop_click_at.clear()
+    return False
+
+
+def _shop_cur_word(currency):
+    return "XP" if currency == 'xp' else "монет"
+
+
+def _parse_buy_args(text):
+    """'/buy vitamins 10', '/buy 10 vitamins', '/buy vitamins x10' -> (item_id, qty або None, помилка)"""
+    parts = (text or '').split()[1:]
+    item_id, qty = None, None
+    for p in parts:
+        raw = p.lower().lstrip('x×х*')
+        if raw.isdigit() and qty is None:
+            qty = int(raw)
+        elif item_id is None:
+            item_id = p.lower()
+    return item_id, qty
+
+
+def _shop_picker(user_id, chat_id, item, note=None):
+    """Текст і кнопки вибору кількості для одного предмета."""
+    cur = get_user_currency(user_id, chat_id) or {'coins': 0, 'xp': 0}
+    currency = 'xp' if item.get('price_currency') == 'xp' else 'coins'
+    balance = int(cur.get(currency) or 0)
+    price = int(item['price'])
+    word = _shop_cur_word(currency)
+    text = ""
+    if note:
+        text += note + "\n\n"
+    text += (f"🛒 <b>{html.escape(item['name'])}</b>\n"
+             f"{html.escape(item_info.item_effect_line(item))}\n\n"
+             f"Ціна: {price} {word} за штуку\n"
+             f"Твій баланс: {balance} {word}\n\n"
+             f"Обери, скільки купити:")
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    buttons = [types.InlineKeyboardButton(f"×{q} · {q * price} 💰", callback_data=f"buyq:{user_id}:{item['item_id']}:{q}")
+               for q in SHOP_PACKS]
+    kb.add(*buttons)
+    can = min(balance // price, _db.SHOP_MAX_QUANTITY) if price > 0 else 0
+    if can > 1 and can not in SHOP_PACKS:
+        kb.add(types.InlineKeyboardButton(f"На всі: ×{can} · {can * price} 💰", callback_data=f"buyq:{user_id}:{item['item_id']}:{can}"))
+    kb.add(types.InlineKeyboardButton("✏️ Інша кількість", callback_data=f"buyhelp:{item['item_id']}"),
+           types.InlineKeyboardButton("✖️ Закрити", callback_data=f"buyno:{user_id}"))
+    return text, kb
+
+
+def _buy_error_text(res, item_id):
+    err = res.get('error')
+    if err == 'bad_quantity':
+        return f"❌ Кількість має бути від 1 до {_db.SHOP_MAX_QUANTITY}."
+    if err == 'no_item':
+        return f"❌ Предмет '{item_id}' не знайдено! Список: /shop"
+    if err == 'not_enough':
+        word = _shop_cur_word(res.get('currency'))
+        return f"❌ Недостатньо {'XP' if res.get('currency') == 'xp' else 'монет'}! Потрібно {res['total']}, у тебе {res['balance']} {word}."
+    return "❌ Не вдалося купити, спробуй ще раз."
+
+
+def _buy_done_text(res):
+    word = _shop_cur_word(res['currency'])
+    return (f"✅ Куплено: {res['quantity']} × {html.escape(res['item']['name'])}\n"
+            f"Витрачено: {res['total']} {word}. Залишок: {res['balance']} {word}")
+
+
 @bot.message_handler(commands=['shop'])
 def shop_cmd(message):
     """Показати магазин"""
@@ -4582,12 +4662,16 @@ def shop_cmd(message):
 
         text += "**Команди:**\n"
         text += "/buy <item_id> - купити предмет\n"
+        text += f"/buy <item\\_id> <кількість> - купити пачкою (до {_db.SHOP_MAX_QUANTITY} шт.)\n"
         text += "/inventory - твій інвентар\n"
         text += "/use <item_id> - використати предмет\n"
         text += "/iteminfo - що дає кожен скін і предмет\n\n"
-        text += "**Приклад:** `/buy vitamins`"
-        
-        bot.reply_to(message, text, parse_mode="Markdown")
+        text += "**Приклад:** `/buy vitamins 10`\n"
+        text += "Або натисни на предмет нижче й обери кількість 👇"
+
+        kb = types.InlineKeyboardMarkup(row_width=2)
+        kb.add(*[types.InlineKeyboardButton(f"🛒 {it['name']}", callback_data=f"buyitem:{it['item_id']}") for it in items])
+        bot.reply_to(message, text, parse_mode="Markdown", reply_markup=kb)
     except Exception as e:
         logger.error(f"❌ Помилка /shop: {e}", exc_info=True)
         bot.reply_to(message, f"❌ Помилка: {e}")
@@ -4595,54 +4679,139 @@ def shop_cmd(message):
 
 @bot.message_handler(commands=['buy'])
 def buy_cmd(message):
-    """Купити предмет"""
+    """Купити предмет: /buy <item_id> [кількість]"""
     chat_id = message.chat.id
     user_id = message.from_user.id
 
     try:
-        parts = message.text.split(maxsplit=1)
-        if len(parts) < 2:
-            bot.reply_to(message, "❌ Вкажіть предмет!\nПриклад: /buy vitamins")
+        item_id, qty = _parse_buy_args(message.text)
+        if not item_id:
+            items = get_shop_items()
+            kb = types.InlineKeyboardMarkup(row_width=2)
+            kb.add(*[types.InlineKeyboardButton(f"🛒 {it['name']}", callback_data=f"buyitem:{it['item_id']}") for it in items])
+            bot.reply_to(message, "❌ Вкажіть предмет!\nПриклад: /buy vitamins або /buy vitamins 10\n\nАбо обери предмет кнопкою:",
+                         reply_markup=kb)
             return
-        
-        item_id = parts[1]
-        item = get_item(item_id)
-        
-        if not item:
-            bot.reply_to(message, f"❌ Предмет '{item_id}' не знайдено!")
-            return
-        
-        currency = get_user_currency(user_id, chat_id)
-        if not currency:
-            bot.reply_to(message, "❌ Помилка отримання балансу!")
-            return
-        
-        if item['price_currency'] == 'coins':
-            if currency['coins'] < item['price']:
-                bot.reply_to(message, f"❌ Недостатньо монет! Потрібно {item['price']}")
-                return
-            # Атомарне списання (подвійне натискання не купує двічі)
-            if spend_coins(user_id, chat_id, item['price']) is None:
-                bot.reply_to(message, f"❌ Недостатньо монет! Потрібно {item['price']}")
-                return
-        elif item['price_currency'] == 'xp':
-            if currency['xp'] < item['price']:
-                bot.reply_to(message, f"❌ Недостатньо XP! Потрібно {item['price']}")
-                return
-            update_user_currency(user_id, chat_id, xp=currency['xp'] - item['price'])
-        
-        # Додаємо до інвентарю
-        add_to_inventory(user_id, chat_id, item_id, 1, item['duration'])
-        
-        text = f"""✅ **КУПЛЕНО!**
 
-{item['name']}
-Витрачено: {item['price']} {item['price_currency']}"""
-        
-        bot.reply_to(message, text, parse_mode="Markdown")
+        item = get_item(item_id)
+        if not item:
+            bot.reply_to(message, f"❌ Предмет '{item_id}' не знайдено!\nСписок предметів: /shop")
+            return
+
+        if qty is not None and (qty < 1 or qty > _db.SHOP_MAX_QUANTITY):
+            bot.reply_to(message, f"❌ Кількість має бути від 1 до {_db.SHOP_MAX_QUANTITY}.")
+            return
+
+        if qty and qty > 1:
+            # Пачка: спершу показуємо загальну ціну й просимо підтвердити
+            cur = get_user_currency(user_id, chat_id) or {'coins': 0, 'xp': 0}
+            currency = 'xp' if item.get('price_currency') == 'xp' else 'coins'
+            word = _shop_cur_word(currency)
+            total = int(item['price']) * qty
+            balance = int(cur.get(currency) or 0)
+            text = (f"🛒 Купити <b>{qty} × {html.escape(item['name'])}</b>?\n\n"
+                    f"Ціна: {item['price']} × {qty} = <b>{total} {word}</b>\n"
+                    f"Твій баланс: {balance} {word}")
+            kb = types.InlineKeyboardMarkup(row_width=1)
+            if balance >= total:
+                nonce = os.urandom(4).hex()
+                kb.add(types.InlineKeyboardButton(f"✅ Купити: {total} 💰", callback_data=f"buyok:{user_id}:{item['item_id']}:{qty}:{nonce}"))
+            else:
+                text += f"\n\n❌ Не вистачає: {total - balance} {word}"
+            kb.add(types.InlineKeyboardButton("🔢 Інша кількість", callback_data=f"buypick:{user_id}:{item['item_id']}"),
+                   types.InlineKeyboardButton("✖️ Скасувати", callback_data=f"buyno:{user_id}"))
+            bot.reply_to(message, text, parse_mode="HTML", reply_markup=kb)
+            return
+
+        res = _db.buy_shop_item_bulk(user_id, chat_id, item['item_id'], 1)
+        if not res.get('success'):
+            bot.reply_to(message, _buy_error_text(res, item_id))
+            return
+        text, kb = _shop_picker(user_id, chat_id, item, note=_buy_done_text(res) + "\n\nКупити ще:")
+        bot.reply_to(message, text, parse_mode="HTML", reply_markup=kb)
     except Exception as e:
         logger.error(f"❌ Помилка /buy: {e}", exc_info=True)
         bot.reply_to(message, f"❌ Помилка: {e}")
+
+
+def _edit_or_send(call, text, kb=None):
+    try:
+        bot.edit_message_text(text, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=kb)
+    except Exception as e:
+        if 'message is not modified' not in str(e):
+            bot.send_message(call.message.chat.id, text, parse_mode="HTML", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda call: (call.data or '').startswith(('buyitem:', 'buypick:', 'buyq:', 'buyok:', 'buyno:', 'buyhelp:')))
+def shop_buy_callback(call):
+    """Кнопки купівлі пачками: вибір предмета, кількості, підтвердження."""
+    try:
+        chat_id = call.message.chat.id
+        me = call.from_user.id
+        parts = call.data.split(':')
+        kind = parts[0]
+
+        if kind == 'buyhelp':
+            item_id = parts[1]
+            bot.answer_callback_query(call.id, f"Інша кількість (від 1 до {_db.SHOP_MAX_QUANTITY}) — командою: /buy {item_id} 37", show_alert=True)
+            return
+
+        if kind == 'buyitem':
+            item = get_item(parts[1])
+            if not item:
+                bot.answer_callback_query(call.id, "❌ Предмет не знайдено!", show_alert=True)
+                return
+            text, kb = _shop_picker(me, chat_id, item)
+            bot.answer_callback_query(call.id)
+            bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
+            return
+
+        owner = int(parts[1])
+        if owner != me:
+            bot.answer_callback_query(call.id, "❌ Це меню іншого гравця. Відкрий своє: /shop", show_alert=True)
+            return
+
+        if kind == 'buypick':
+            item = get_item(parts[2])
+            if not item:
+                bot.answer_callback_query(call.id, "❌ Предмет не знайдено!", show_alert=True)
+                return
+            text, kb = _shop_picker(me, chat_id, item)
+            bot.answer_callback_query(call.id)
+            _edit_or_send(call, text, kb)
+            return
+
+        if kind == 'buyno':
+            bot.answer_callback_query(call.id)
+            try:
+                bot.edit_message_reply_markup(chat_id, call.message.message_id, reply_markup=None)
+            except Exception:
+                pass
+            return
+
+        item_id, qty = parts[2], int(parts[3])
+        if kind == 'buyok':
+            if not mark_gift_sent(f"buyok:{chat_id}:{parts[4]}"):
+                bot.answer_callback_query(call.id, "✅ Цю покупку вже зроблено.")
+                return
+        elif _shop_too_fast(me):
+            bot.answer_callback_query(call.id, "⏳ Зачекай секунду.")
+            return
+
+        res = _db.buy_shop_item_bulk(me, chat_id, item_id, qty)
+        if not res.get('success'):
+            bot.answer_callback_query(call.id, _buy_error_text(res, item_id), show_alert=True)
+            return
+        word = _shop_cur_word(res['currency'])
+        bot.answer_callback_query(call.id, f"✅ Куплено ×{res['quantity']}. Витрачено: {res['total']} {word}")
+        text, kb = _shop_picker(me, chat_id, res['item'], note=_buy_done_text(res) + "\n\nКупити ще:")
+        _edit_or_send(call, text, kb)
+    except Exception as e:
+        logger.error(f"❌ shop_buy_callback: {e}", exc_info=True)
+        try:
+            bot.answer_callback_query(call.id, "❌ Не вдалося купити, спробуй ще раз.", show_alert=True)
+        except Exception:
+            pass
 
 
 @bot.message_handler(commands=['inventory'])
@@ -11388,7 +11557,7 @@ def boss_attack_callback(call):
             pass
 
 
-SMOKE_BUTTONS = ['boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive']
+SMOKE_BUTTONS = ['buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive']
 
 
 # ============================================
@@ -12922,37 +13091,59 @@ def api_buy_item():
         # Fix chat_id - use -1 if 0, None, or missing
         if not chat_id or chat_id == 0:
             chat_id = -1
-        
-        logger.info(f"Buy item: user_id={user_id}, chat_id={chat_id}, item_id={item_id}")
+
+        try:
+            raw_qty = data.get('quantity')
+            quantity = 1 if raw_qty is None or raw_qty == '' else int(raw_qty)
+        except (TypeError, ValueError):
+            quantity = 0
+        if quantity < 1 or quantity > _db.SHOP_MAX_QUANTITY:
+            return jsonify({'success': False, 'message': f'Кількість має бути від 1 до {_db.SHOP_MAX_QUANTITY}'}), 400
+
+        logger.info(f"Buy item: user_id={user_id}, chat_id={chat_id}, item_id={item_id}, qty={quantity}")
 
         if not user_id or not item_id:
             return jsonify({'success': False, 'message': 'Missing parameters'}), 400
 
-        # Get item
-        items = get_shop_items()
-        item = next((i for i in items if i['item_id'] == item_id), None)
+        # Той самий запит (подвійне натискання, повтор мережі) не купує вдруге
+        request_id = str(data.get('request_id') or '')[:64]
+        if request_id and not _webapp_buy_once(user_id, request_id):
+            return jsonify({'success': False, 'duplicate': True, 'message': 'Цю покупку вже зроблено'}), 409
 
-        if not item:
-            return jsonify({'success': False, 'message': 'Item not found'}), 404
+        res = _db.buy_shop_item_bulk(user_id, chat_id, item_id, quantity)
+        if not res.get('success'):
+            err = res.get('error')
+            if err == 'no_item':
+                return jsonify({'success': False, 'message': 'Предмет не знайдено'}), 404
+            if err == 'not_enough':
+                return jsonify({'success': False, 'message': f"Недостатньо монет: потрібно {res['total']}, у тебе {res['balance']}",
+                                'total': res['total'], 'balance': res['balance']}), 400
+            return jsonify({'success': False, 'message': 'Не вдалося купити, спробуй ще раз'}), 500
 
-        # Check balance
-        currency = get_user_currency(user_id, chat_id)
-        logger.info(f"User coins: {currency['coins']}, item price: {item['price']}")
-        
-        if currency['coins'] < item['price']:
-            return jsonify({'success': False, 'message': 'Not enough coins'}), 400
-
-        # Buy item (атомарне списання: подвійне натискання не дасть дві покупки за одну оплату)
-        if spend_coins(user_id, chat_id, item['price']) is None:
-            return jsonify({'success': False, 'message': 'Not enough coins'}), 400
-        add_to_inventory(user_id, chat_id, item_id)
-        
-        logger.info(f"Item purchased: {item_id}")
-
-        return jsonify({'success': True}), 200
+        logger.info(f"Item purchased: {item_id} x{quantity}")
+        return jsonify({'success': True, 'quantity': res['quantity'], 'total': res['total'],
+                        'balance': res['balance'], 'item_name': res['item']['name']}), 200
     except Exception as e:
         logger.error(f"API /buy-item error: {e}")
         return jsonify({'success': False, 'message': str(e)}), 500
+
+
+_webapp_buy_ids = {}
+_webapp_buy_lock = threading.Lock()
+
+
+def _webapp_buy_once(user_id, request_id):
+    """True лише для першого запиту з цим request_id (у межах 10 хв)."""
+    now = time.time()
+    key = (user_id, request_id)
+    with _webapp_buy_lock:
+        if len(_webapp_buy_ids) > 2000:
+            for k in [k for k, t in _webapp_buy_ids.items() if now - t > 600]:
+                _webapp_buy_ids.pop(k, None)
+        if key in _webapp_buy_ids:
+            return False
+        _webapp_buy_ids[key] = now
+    return True
 
 @flask_app.route('/api/webapp/buy-skin', methods=['POST'])
 def api_buy_skin():

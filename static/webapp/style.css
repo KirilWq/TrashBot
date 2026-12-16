@@ -1194,3 +1194,81 @@ body {
     cursor: default;
     box-shadow: none;
 }
+
+/* Купівля пачками */
+.qty-chips {
+    display: flex;
+    gap: 6px;
+    justify-content: center;
+    margin-bottom: 8px;
+}
+
+.qty-chip {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 0;
+    border-radius: 8px;
+    border: 1px solid rgba(127, 127, 127, 0.3);
+    background: transparent;
+    color: var(--tg-theme-text-color);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.qty-chip.active {
+    background: var(--tg-theme-button-color, #667eea);
+    border-color: transparent;
+    color: var(--tg-theme-button-text-color, #fff);
+}
+
+.qty-stepper {
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+    margin-bottom: 8px;
+}
+
+.qty-step {
+    width: 32px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    border: 1px solid rgba(127, 127, 127, 0.3);
+    background: transparent;
+    color: var(--tg-theme-text-color);
+    font-size: 16px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.qty-input {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+    text-align: center;
+    padding: 6px 2px;
+    border-radius: 8px;
+    border: 1px solid rgba(127, 127, 127, 0.3);
+    background: rgba(127, 127, 127, 0.08);
+    color: var(--tg-theme-text-color);
+    font-size: 14px;
+    font-weight: 700;
+    -moz-appearance: textfield;
+}
+
+.qty-input::-webkit-outer-spin-button,
+.qty-input::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+
+.qty-total {
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 10px;
+    color: var(--tg-theme-text-color);
+}
+
+.qty-total.short {
+    color: #e53935;
+}

@@ -7848,6 +7848,66 @@ def spend_coins(user_id, chat_id, amount):
         conn.close()
 
 
+SHOP_MAX_QUANTITY = 100
+
+
+def buy_shop_item_bulk(user_id, chat_id, item_id, quantity):
+    """Купівля кількох однакових предметів магазину одним записом у БД.
+    Списання й додавання в інвентар — в одній транзакції: монети не можуть піти
+    в мінус, і не буває, що монети списались, а предмет не додався.
+    Повертає dict: success, error ('bad_quantity'|'no_item'|'not_enough'|'db'),
+    item, quantity, total, currency, balance."""
+    try:
+        quantity = int(quantity)
+    except (TypeError, ValueError):
+        return {'success': False, 'error': 'bad_quantity'}
+    if quantity < 1 or quantity > SHOP_MAX_QUANTITY:
+        return {'success': False, 'error': 'bad_quantity'}
+    item = get_item(item_id)
+    if not item:
+        return {'success': False, 'error': 'no_item'}
+    currency = 'xp' if item.get('price_currency') == 'xp' else 'coins'
+    total = int(item['price']) * quantity
+    get_user_currency(user_id, chat_id)  # створює запис балансу, якщо його ще немає
+    conn = get_connection()
+    if not conn:
+        return {'success': False, 'error': 'db'}
+    cursor = conn.cursor()
+    try:
+        cursor.execute(f'''
+            UPDATE user_currencies SET {currency} = {currency} - %s
+            WHERE user_id = %s AND chat_id = %s AND {currency} >= %s
+            RETURNING {currency}
+        ''', (total, user_id, chat_id, total))
+        row = cursor.fetchone()
+        if not row:
+            conn.rollback()
+            cursor.execute(f'SELECT {currency} FROM user_currencies WHERE user_id = %s AND chat_id = %s', (user_id, chat_id))
+            bal = cursor.fetchone()
+            return {'success': False, 'error': 'not_enough', 'item': item, 'quantity': quantity,
+                    'total': total, 'currency': currency, 'balance': int(bal[0]) if bal else 0}
+        balance = int(row[0])
+        # Тривалість ефекту рахується з моменту використання (/use), тож у
+        # інвентарі куплені предмети не згорають.
+        cursor.execute('''
+            INSERT INTO user_inventory (user_id, chat_id, item_id, quantity, expires_at)
+            VALUES (%s, %s, %s, %s, NULL)
+            ON CONFLICT (user_id, chat_id, item_id) DO UPDATE SET
+                quantity = user_inventory.quantity + EXCLUDED.quantity,
+                expires_at = NULL
+        ''', (user_id, chat_id, item_id, quantity))
+        conn.commit()
+        return {'success': True, 'item': item, 'quantity': quantity, 'total': total,
+                'currency': currency, 'balance': balance}
+    except Exception as e:
+        logger.error(f"❌ Помилка buy_shop_item_bulk: {e}")
+        conn.rollback()
+        return {'success': False, 'error': 'db'}
+    finally:
+        cursor.close()
+        conn.close()
+
+
 # ============================================
 # ВЕЛИКЕ ОНОВЛЕННЯ 14.12: нові таблиці (лише додаються, старі дані не чіпаються)
 # ============================================
