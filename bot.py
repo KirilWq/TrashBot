@@ -918,13 +918,9 @@ def calculate_duel_result(hryak1, hryak2, user1_id=None, user2_id=None, chat_id=
     luck1 = 0
     luck2 = 0
     if user1_id and chat_id:
-        luck1 = get_skin_bonus(user1_id, chat_id, 'luck_bonus')
-        all1 = get_skin_bonus(user1_id, chat_id, 'all_bonus')
-        luck1 = luck1 + all1
+        luck1 = get_skin_bonus(user1_id, chat_id, 'luck_bonus')  # уже з all_bonus
     if user2_id and chat_id:
-        luck2 = get_skin_bonus(user2_id, chat_id, 'luck_bonus')
-        all2 = get_skin_bonus(user2_id, chat_id, 'all_bonus')
-        luck2 = luck2 + all2
+        luck2 = get_skin_bonus(user2_id, chat_id, 'luck_bonus')  # уже з all_bonus
 
     # Критичний удар (10% + бонус удачі, кожен % удачі = +0.5% крита)
     crit_chance1 = 0.1 + (luck1 * 0.5 / 100)
@@ -1113,9 +1109,7 @@ def feed_hryak(user_id, chat_id):
     change = random.randint(low, high)
 
     # Бонуси від скіну застосовуються до всіх змін ваги
-    skin_weight_bonus = get_skin_bonus(user_id, chat_id, 'weight_bonus')
-    skin_all_bonus = get_skin_bonus(user_id, chat_id, 'all_bonus')
-    total_bonus = skin_weight_bonus + skin_all_bonus
+    total_bonus = get_skin_bonus(user_id, chat_id, 'weight_bonus')  # уже з all_bonus
     if total_bonus > 0:
         bonus = int(abs(change) * total_bonus / 100)
         if change > 0:
@@ -2516,12 +2510,11 @@ def team_battle_start_callback(call):
         team2_power = team2_weight * 0.6 + team2_agility * 0.4 + random.randint(0, 50)
 
         # Бонуси удачі від скінів (середній по команді)
-        team1_luck = sum(get_skin_bonus(p['user_id'], chat_id, 'luck_bonus') + 
-                        get_skin_bonus(p['user_id'], chat_id, 'all_bonus') 
-                        for p in duel['team1']) / len(duel['team1'])
-        team2_luck = sum(get_skin_bonus(p['user_id'], chat_id, 'luck_bonus') + 
-                        get_skin_bonus(p['user_id'], chat_id, 'all_bonus') 
-                        for p in duel['team2']) / len(duel['team2'])
+        # luck_bonus уже включає all_bonus
+        team1_luck = sum(get_skin_bonus(p['user_id'], chat_id, 'luck_bonus')
+                         for p in duel['team1']) / len(duel['team1'])
+        team2_luck = sum(get_skin_bonus(p['user_id'], chat_id, 'luck_bonus')
+                         for p in duel['team2']) / len(duel['team2'])
 
         # Критичний удар (15% + бонус удачі, кожен % = +0.5% крита)
         team1_crit_chance = 0.15 + (team1_luck * 0.5 / 100)
@@ -10702,8 +10695,8 @@ def casino_play_cmd(message):
             return
 
         # Отримуємо бонус удачі від скіну (впливає на шанс виграшу)
-        # all_bonus вже включає в себе всі бонуси, тому не потрібно додавати luck_bonus окремо
-        total_luck = get_skin_bonus(user_id, chat_id, 'all_bonus')
+        # Удача від скіна: luck_bonus уже включає all_bonus
+        total_luck = get_skin_bonus(user_id, chat_id, 'luck_bonus')
 
         # Граємо
         logger.info(f"🎰 Casino play: user={user_id}, casino_id={casino['id']}, bet={bet_amount}, luck_bonus={total_luck}%")

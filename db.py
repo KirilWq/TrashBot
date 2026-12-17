@@ -1452,13 +1452,10 @@ def add_coins(user_id, chat_id, amount, apply_skin_bonus=True):
     """Додає монети з урахуванням бонусів від скінів.
 
     Одним запитом (coins = coins + X): дві нагороди одночасно більше не губляться."""
-    coin_bonus = 0
-    all_bonus = 0
+    total_bonus = 0
     if apply_skin_bonus:
-        coin_bonus = get_skin_bonus(user_id, chat_id, 'coin_bonus')
-        all_bonus = get_skin_bonus(user_id, chat_id, 'all_bonus')
-
-    total_bonus = coin_bonus + all_bonus
+        # coin_bonus уже включає all_bonus
+        total_bonus = get_skin_bonus(user_id, chat_id, 'coin_bonus')
     final_amount = int(amount)
     if total_bonus > 0 and amount > 0:
         final_amount = amount + int(amount * total_bonus / 100)
@@ -1473,13 +1470,10 @@ def add_coins(user_id, chat_id, amount, apply_skin_bonus=True):
 
 def add_xp(user_id, chat_id, amount, apply_skin_bonus=True):
     """Додає XP з урахуванням бонусів від скінів. Рівень кожні 100 XP, одним запитом."""
-    xp_bonus = 0
-    all_bonus = 0
+    total_bonus = 0
     if apply_skin_bonus:
-        xp_bonus = get_skin_bonus(user_id, chat_id, 'xp_bonus')
-        all_bonus = get_skin_bonus(user_id, chat_id, 'all_bonus')
-
-    total_bonus = xp_bonus + all_bonus
+        # xp_bonus уже включає all_bonus
+        total_bonus = get_skin_bonus(user_id, chat_id, 'xp_bonus')
     final_amount = int(amount)
     if total_bonus > 0 and amount > 0:
         final_amount = amount + int(amount * total_bonus / 100)
@@ -3858,7 +3852,7 @@ def has_skin(user_id, chat_id, skin_id):
 def get_skin_bonus(user_id, chat_id, bonus_type):
     """
     Отримує бонус від скіну
-    Враховує як прямі бонуси, так і all_bonus
+    Враховує як прямі бонуси, так і all_bonus (вже включений, не додавай його ще раз)
     """
     conn = get_connection()
     if not conn:
@@ -3888,8 +3882,8 @@ def get_skin_bonus(user_id, chat_id, bonus_type):
         row = cursor.fetchone()
         all_bonus = int(row[0]) if row else 0
 
-        # Повертаємо суму бонусів
-        total_bonus = direct_bonus + all_bonus
+        # Повертаємо суму бонусів; для самого 'all_bonus' рахуємо його один раз
+        total_bonus = all_bonus if bonus_type == 'all_bonus' else direct_bonus + all_bonus
         logger.debug(f"🎨 Skin bonus for {user_id}/{chat_id} [{bonus_type}]: direct={direct_bonus}%, all={all_bonus}%, total={total_bonus}%")
         return total_bonus
     except Exception as e:

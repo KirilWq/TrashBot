@@ -7,14 +7,13 @@
 - вага в /feed: bot.feed_full (weight_bonus + all_bonus);
 - шкода босу: bot.boss_damage (weight_bonus);
 - крит у дуелях: bot.calculate_duel_result і /duelteambattle (luck_bonus + all_bonus, 1% удачі = 0.5% криту);
-- приватні казино: /casino_play (all_bonus, 1% удачі = 0.5% шансу).
-get_skin_bonus(тип) уже додає all_bonus, а місця вище додають його ще раз,
-тому скін «на все» зараз діє в кількох місцях утричі (ALL_STACK).
+- приватні казино: /casino_play (luck_bonus + all_bonus, 1% удачі = 0.5% шансу).
+get_skin_bonus(тип) уже додає all_bonus, тож бонус «на все» входить у кожен ефект один раз.
 Якщо міняєш формулу в грі, зміни й тут.
 """
 
-# Скільки разів all_bonus входить у кожен ефект зараз
-ALL_STACK = {'coins': 3, 'xp': 3, 'feed': 3, 'boss': 1, 'crit': 3, 'casino': 2}
+# Скільки разів all_bonus входить у кожен ефект
+ALL_STACK = {'coins': 1, 'xp': 1, 'feed': 1, 'boss': 1, 'crit': 1, 'casino': 1}
 
 _DIRECT = {'coin_bonus': 'coins', 'xp_bonus': 'xp', 'weight_bonus': 'feed', 'luck_bonus': 'crit'}
 
@@ -37,6 +36,8 @@ def skin_percents(bonus_type, value):
         p[_DIRECT[bonus_type]] = v
         if bonus_type == 'weight_bonus':
             p['boss'] = v
+        if bonus_type == 'luck_bonus':
+            p['casino'] = v
     # удача → шанс криту / виграшу: кожен 1% = 0.5%
     p['crit'] = p['crit'] * 0.5
     p['casino'] = min(p['casino'] * 0.5, 90)
