@@ -8221,6 +8221,127 @@ def add_hryak_weight(key, delta, need=None):
         conn.close()
 
 
+# ============================================
+# ⚡ КІЛЬКА ЕНЕРГЕТИКІВ / ГОДУВАНЬ ЗА РАЗ
+# ============================================
+
+def count_usable_item(user_id, chat_id, item_id):
+    """Скільки штук предмета можна використати: магазинний інвентар (не прострочений)
+    плюс предмети з трейдів (user_items з такою ж назвою)."""
+    now = int(time.time())
+    row = _q('''SELECT COALESCE(SUM(quantity), 0) FROM user_inventory
+                WHERE user_id = %s AND chat_id = %s AND item_id = %s
+                AND (expires_at IS NULL OR expires_at > %s)''',
+             (user_id, chat_id, item_id, now), fetch='one')
+    total = int(row[0] or 0) if row else 0
+    row = _q('''SELECT COALESCE(SUM(quantity), 0) FROM user_items
+                WHERE user_id = %s AND chat_id = %s AND LOWER(item_name) = LOWER(%s) AND quantity > 0''',
+             (user_id, chat_id, item_id), fetch='one')
+    total += int(row[0] or 0) if row else 0
+    return total
+
+
+def take_items(user_id, chat_id, item_id, want):
+    """Атомарно забирає до want штук предмета (спершу з інвентарю магазину, потім з трейдових).
+    Два одночасні запити не заберуть ту саму штуку двічі. Повертає (забрано, залишилось)."""
+    want = max(0, int(want or 0))
+    conn = get_connection()
+    if not conn:
+        return 0, 0
+    cursor = conn.cursor()
+    taken = 0
+    try:
+        now = int(time.time())
+        if want > 0:
+            cursor.execute('''SELECT quantity FROM user_inventory
+                              WHERE user_id = %s AND chat_id = %s AND item_id = %s
+                              AND (expires_at IS NULL OR expires_at > %s) FOR UPDATE''',
+                           (user_id, chat_id, item_id, now))
+            row = cursor.fetchone()
+            have = int(row[0] or 0) if row else 0
+            if have > 0:
+                take = min(have, want)
+                if take == have:
+                    cursor.execute('DELETE FROM user_inventory WHERE user_id = %s AND chat_id = %s AND item_id = %s',
+                                   (user_id, chat_id, item_id))
+                else:
+                    cursor.execute('''UPDATE user_inventory SET quantity = quantity - %s
+                                      WHERE user_id = %s AND chat_id = %s AND item_id = %s''',
+                                   (take, user_id, chat_id, item_id))
+                taken += take
+        if taken < want:
+            cursor.execute('''SELECT id, quantity FROM user_items
+                              WHERE user_id = %s AND chat_id = %s AND LOWER(item_name) = LOWER(%s) AND quantity > 0
+                              ORDER BY id FOR UPDATE''', (user_id, chat_id, item_id))
+            for row_id, qty in cursor.fetchall():
+                if taken >= want:
+                    break
+                qty = int(qty or 0)
+                take = min(qty, want - taken)
+                if take == qty:
+                    cursor.execute('DELETE FROM user_items WHERE id = %s', (row_id,))
+                else:
+                    cursor.execute('UPDATE user_items SET quantity = quantity - %s WHERE id = %s', (take, row_id))
+                taken += take
+        conn.commit()
+    except Exception as e:
+        logger.error(f"❌ take_items {item_id}: {e}")
+        conn.rollback()
+        taken = 0
+    finally:
+        cursor.close()
+        conn.close()
+    return taken, count_usable_item(user_id, chat_id, item_id)
+
+
+def add_feeds(key, n, now):
+    """Енергетик знімає кулдаун, тож n годувань з енергетиками: feed_count + n, last_feed = now.
+    Повертає (weight, feed_count) або None, якщо хряка немає."""
+    row = _q('''UPDATE hryaky SET last_feed = %s, feed_count = COALESCE(feed_count, 0) + %s
+                WHERE key = %s RETURNING weight, feed_count''',
+             (int(now), int(n), key), fetch='one')
+    if not row:
+        return None
+    return int(row[0] or 0), int(row[1] or 0)
+
+
+def apply_weight_steps(key, deltas):
+    """Зміни ваги по черзі одним записом (як n годувань підряд): після кожної вага не нижче 1 кг.
+    Повертає (стара_вага, нова_вага, [фактична зміна кожного кроку]) або None."""
+    conn = get_connection()
+    if not conn:
+        return None
+    cursor = conn.cursor()
+    try:
+        cursor.execute('SELECT weight FROM hryaky WHERE key = %s FOR UPDATE', (key,))
+        row = cursor.fetchone()
+        if not row:
+            conn.rollback()
+            return None
+        old = int(row[0] or 0)
+        w, peak, actual = old, old, []
+        for d in deltas:
+            nw = max(1, w + int(d))
+            actual.append(nw - w)
+            w = nw
+            peak = max(peak, w)
+        cursor.execute('UPDATE hryaky SET weight = %s, max_weight = GREATEST(COALESCE(max_weight, 0), %s) WHERE key = %s',
+                       (w, peak, key))
+        try:
+            _log_weight(cursor, key, w)
+        except Exception:
+            pass
+        conn.commit()
+        return old, w, actual
+    except Exception as e:
+        logger.error(f"❌ apply_weight_steps: {e}")
+        conn.rollback()
+        return None
+    finally:
+        cursor.close()
+        conn.close()
+
+
 def claim_daily_bonus(user_id, chat_id, now=None, day=86400, with_freeze=False):
     """Атомарно забирає /daily. Повертає (True, стрік) або (False, секунд_залишилось).
     Пропуск одного дня рятує «вихідний»: раз на тиждень, якщо стрік уже 3+.

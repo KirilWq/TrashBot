@@ -65,6 +65,19 @@
                         </div>
                     </div>
                     <button class="btn btn-primary" id="feedBtn">🍽️ Нагодувати</button>
+
+                    <!-- ⚡ Кілька енергетиків за раз: кожен одразу годує хряка -->
+                    <div class="energy-panel" id="energyPanel" style="display:none">
+                        <div class="energy-head">⚡ Енергетики: <b id="energyCount">0</b></div>
+                        <div class="energy-hint">Кожен енергетик одразу годує хряка ще раз</div>
+                        <div class="qty-chips" id="energyChips"></div>
+                        <div class="qty-stepper">
+                            <button type="button" class="qty-step" data-step="-1" aria-label="Менше">−</button>
+                            <input class="qty-input" id="energyQty" type="number" inputmode="numeric" min="1" value="1" aria-label="Кількість">
+                            <button type="button" class="qty-step" data-step="1" aria-label="Більше">+</button>
+                        </div>
+                        <button class="btn btn-secondary" id="energyBtn">⚡ Використати ×1</button>
+                    </div>
                 </div>
 
                 <!-- 🎄 Новорічна драбина (видно лише під час івенту) -->

@@ -1250,6 +1250,283 @@ def feed_full(user_id, chat_id):
     return text, None, result, extra
 
 # ============================================
+# ⚡ КІЛЬКА ЕНЕРГЕТИКІВ / ГОДУВАНЬ ЗА РАЗ
+# ============================================
+# Енергетик знімає кулдаун годування. Тут n енергетиків = n годувань одразу,
+# з тими самими правилами й нагородами, що й n годувань по одному (не більше).
+ENERGY_ITEM = 'energy'
+ENERGY_PACKS = (1, 5, 10, 25)
+FEED_BULK_MAX = 1000
+_bulk_feed_locks = {}
+_bulk_feed_locks_guard = threading.Lock()
+
+
+def _bulk_feed_lock(key):
+    with _bulk_feed_locks_guard:
+        if len(_bulk_feed_locks) > 5000:
+            _bulk_feed_locks.clear()
+        return _bulk_feed_locks.setdefault(key, threading.Lock())
+
+
+def energy_count(user_id, chat_id):
+    try:
+        return _db.count_usable_item(user_id, chat_id, ENERGY_ITEM)
+    except Exception as e:
+        logger.error(f"❌ energy_count: {e}")
+        return 0
+
+
+def _feed_change(user_id, low, high, skin_bonus):
+    """Зміна ваги за одне годування (та сама формула, що й у feed_hryak)."""
+    change = random.randint(low, high)
+    if skin_bonus > 0:
+        bonus = int(abs(change) * skin_bonus / 100)
+        change = change + bonus if change > 0 else min(0, change + bonus)
+    if user_id == 1044325356:  # terchizz
+        change = random.randint(max(-5, low), high + 5)
+    return change
+
+
+def _with_skin_bonus(amount, bonus):
+    return amount + int(amount * bonus / 100) if bonus > 0 and amount > 0 else amount
+
+
+def _event_drops(user_id, chat_id, event_type, n):
+    """n разів шанс 10% знайти предмет івенту (як check_event_random_drop), одним записом.
+    Повертає кількість знахідок."""
+    try:
+        now = int(time.time())
+        for event in get_all_events():
+            if event['is_active'] and event['start_date'] <= now <= event['end_date'] and event['event_type'] == event_type:
+                found = sum(1 for _ in range(n) if random.random() < 0.10)
+                if found:
+                    update_event_progress(user_id, event['id'], chat_id, found)
+                return found
+    except Exception as e:
+        logger.error(f"❌ _event_drops: {e}")
+    return 0
+
+
+def feed_bulk(user_id, chat_id, energy=None, times=None):
+    """Кілька годувань за раз.
+    times: скільки разів нагодувати (перше безкоштовне, якщо кулдаун уже минув, решта енергетиками);
+    energy: скільки енергетиків використати (і безкоштовне годування зверху, якщо вже можна).
+    Повертає (result, error). result: fed, free, energy_used, energy_left, old_weight, new_weight,
+    best, worst, coins, xp, extra (рядки Markdown)."""
+    key = f"{chat_id}_{user_id}"
+    if not get_hryak(user_id, chat_id):
+        return None, "У тебе ще немає хряка! Введи /grow щоб отримати."
+    up_levels = upgrades.get_levels(user_id, chat_id)
+    cooldown = upgrades.feed_cooldown(user_id, chat_id, up_levels)
+
+    with _bulk_feed_lock(key):
+        now = int(time.time())
+        free = _db.claim_feed(key, now, cooldown) is not None
+        if times is not None:
+            want = int(times) - (1 if free else 0)
+        else:
+            want = int(energy or 0)
+        want = max(0, min(want, FEED_BULK_MAX))
+        used, left = _db.take_items(user_id, chat_id, ENERGY_ITEM, want) if want else (0, energy_count(user_id, chat_id))
+        if used:
+            if not _db.add_feeds(key, used, now):
+                # хряка не стало між перевірками: повертаємо енергетики
+                _db.add_to_inventory(user_id, chat_id, ENERGY_ITEM, used)
+                return None, "У тебе ще немає хряка! Введи /grow щоб отримати."
+    n = (1 if free else 0) + used
+    if n == 0:
+        hryak = get_hryak(user_id, chat_id) or {}
+        wait = feed_reminders.time_left_text(max(1, cooldown - (now - (hryak.get('last_feed') or 0))))
+        return None, f"Ще рано! Наступне годування через {wait}, а енергетиків у тебе немає. Купити: /buy energy 10"
+
+    # Вага: кожне годування по черзі, пригоди (~7%) одразу після свого годування
+    low, high = upgrades.feed_range(up_levels)
+    w_bonus = get_skin_bonus(user_id, chat_id, 'weight_bonus')
+    steps, is_feed = [], []
+    adv_count, adv_coins, adv_flakes, adv_texts = 0, 0, 0, []
+    xmas = christmas_event()
+    for _ in range(n):
+        steps.append(_feed_change(user_id, low, high, w_bonus))
+        is_feed.append(True)
+        adventure = feed_events.roll(chance=upgrades.adventure_chance(up_levels))
+        if adventure:
+            adv_text, adv_kg, a_coins, a_flakes = adventure
+            adv_count += 1
+            if len(adv_texts) < 3:
+                adv_texts.append(adv_text)
+            if adv_kg:
+                steps.append(adv_kg)
+                is_feed.append(False)
+            adv_coins += a_coins or 0
+            if a_flakes and xmas:
+                adv_flakes += a_flakes
+    res = _db.apply_weight_steps(key, steps)
+    if not res:
+        return None, "Не вдалося нагодувати, спробуй ще раз."
+    old_weight, new_weight, actual = res
+    feed_changes = [d for d, f in zip(actual, is_feed) if f]
+    adv_kg_total = sum(d for d, f in zip(actual, is_feed) if not f)
+
+    # Нагороди: як n разів по +5 монет і +2 XP (бонус скіна рахується на кожне годування окремо)
+    coins = n * _with_skin_bonus(5, get_skin_bonus(user_id, chat_id, 'coin_bonus'))
+    xp = n * _with_skin_bonus(2, get_skin_bonus(user_id, chat_id, 'xp_bonus'))
+    wallet = n * (upgrades.feed_bonus_coins(up_levels) or 0)
+    add_coins(user_id, chat_id, coins + wallet + adv_coins, apply_skin_bonus=False)
+    add_xp(user_id, chat_id, xp, apply_skin_bonus=False)
+    referral_reward_after_feed(user_id, chat_id)
+
+    extra = []
+    # Досягнення
+    try:
+        hryak = get_hryak(user_id, chat_id)
+        if hryak:
+            changed = False
+            if min(feed_changes) < 0 and not hryak.get('has_lost_weight'):
+                hryak['has_lost_weight'] = True
+                changed = True
+            big = [c for c in feed_changes if c >= 20]
+            if big:
+                hryak['max_gain'] = max(hryak.get('max_gain', 0) or 0, max(big))
+                hryak['max_gains_20'] = (hryak.get('max_gains_20', 0) or 0) + len(big)
+                changed = True
+            if kyiv_now().day == 1 and not hryak.get('fed_on_1st'):
+                hryak['fed_on_1st'] = True
+                changed = True
+            if changed:
+                save_hryak(hryak)
+            extra += check_achievements(user_id, chat_id, srcs=('h',), hryak=hryak)
+    except Exception as e:
+        logger.error(f"❌ feed_bulk досягнення: {e}")
+    # Квести
+    try:
+        extra += quest_event(user_id, chat_id, 'feed_3_times', n)
+        extra += quest_event(user_id, chat_id, 'feed_1', n)
+        g20 = sum(1 for c in feed_changes if c >= 20)
+        l10 = sum(1 for c in feed_changes if c <= -10)
+        if g20:
+            extra += quest_event(user_id, chat_id, 'gain_20kg', g20)
+        if l10:
+            extra += quest_event(user_id, chat_id, 'lose_10kg', l10)
+        if chat_player_count(chat_id) >= 3:
+            extra += quest_event(user_id, chat_id, 'feed_friends', n)
+    except Exception as e:
+        logger.error(f"❌ feed_bulk квести: {e}")
+    # Івенти: сніжинки/яйця за кожне годування + випадкові знахідки
+    add_event_progress(user_id, chat_id, 'easter', n)
+    add_event_progress(user_id, chat_id, 'christmas', n)
+    found = _event_drops(user_id, chat_id, 'christmas', n) + _event_drops(user_id, chat_id, 'easter', n)
+    if adv_flakes:
+        add_event_progress(user_id, chat_id, 'christmas', adv_flakes)
+    if found:
+        extra.append(f"🎁 Знахідки під час годування: +{found} до прогресу івенту")
+    if adv_count:
+        effects = []
+        if adv_kg_total:
+            effects.append(f"{adv_kg_total:+d} кг")
+        if adv_coins:
+            effects.append(f"+{adv_coins} монет")
+        if adv_flakes:
+            effects.append(f"+{adv_flakes} ❄️")
+        line = f"🎲 **Пригоди: {adv_count}**" + (f" ({', '.join(effects)})" if effects else "")
+        line += "".join(f"\n• {t}" for t in adv_texts)
+        extra.append(line)
+
+    result = {
+        'fed': n, 'free': free, 'energy_used': used, 'energy_left': left,
+        'old_weight': old_weight, 'new_weight': new_weight,
+        'best': max(feed_changes), 'worst': min(feed_changes),
+        'coins': coins, 'wallet': wallet, 'xp': xp, 'extra': extra,
+        'feed_count': (get_hryak(user_id, chat_id) or {}).get('feed_count', 0),
+    }
+    logger.info(f"⚡ Годування пачкою {key}: {n} разів (енергетиків {used}, безкоштовне {free}), "
+                f"{old_weight} → {new_weight} кг")
+    return result, None
+
+
+def feed_bulk_text(result, user_id, chat_id):
+    """Текст (Markdown) про кілька годувань."""
+    r = result
+    diff = r['new_weight'] - r['old_weight']
+    emoji = "📈" if diff > 0 else ("📉" if diff < 0 else "➡️")
+    hryak = get_hryak(user_id, chat_id) or {}
+    lines = [f"{emoji} **Хряка нагодовано {r['fed']} разів!**", ""]
+    if r['energy_used']:
+        used_line = f"⚡ Використано енергетиків: {r['energy_used']}"
+        if r['free']:
+            used_line += " (+1 звичайне годування)"
+        lines.append(used_line + f". Залишилось: {r['energy_left']}")
+    lines.append(f"Вага: {r['old_weight']} → {r['new_weight']} кг ({diff:+d} кг)")
+    if r['fed'] > 1:
+        lines.append(f"Найкраще годування: {r['best']:+d} кг, найгірше: {r['worst']:+d} кг")
+    lines.append(f"Всього нагодовано: {r['feed_count']} разів")
+    lines.append(f"💰 Нагорода: +{r['coins']} монет, +{r['xp']} XP")
+    if r['wallet']:
+        lines.append(f"💰 Скарбничка: +{r['wallet']} монет")
+    lines += ["", f"🐷 {escape_md_legacy(hryak.get('name', 'Хряк'))}"]
+    text = "\n".join(lines)
+    if r['extra']:
+        text += "\n\n" + "\n\n".join(r['extra'])
+    return text
+
+
+def energy_markup(user_id, have, remind=False):
+    """Кнопки «⚡ ×1 / ×5 / ×10 / ×25 / Всі»: скільки енергетиків використати (кожен = годування)."""
+    kb = types.InlineKeyboardMarkup(row_width=4)
+    if have > 0:
+        btns = [types.InlineKeyboardButton(f"⚡ ×{k}", callback_data=f"en:{user_id}:{k}") for k in ENERGY_PACKS if k <= have]
+        kb.add(*btns)
+        if have > 1 and have not in ENERGY_PACKS:
+            kb.add(types.InlineKeyboardButton(f"⚡ Всі: ×{have}", callback_data=f"enall:{user_id}"))
+    if remind:
+        kb.add(types.InlineKeyboardButton(feed_reminders.BUTTON_TEXT, callback_data=feed_reminders.CALLBACK_DATA))
+    return kb
+
+
+def energy_prompt(have):
+    return (f"⚡ У тебе енергетиків: {have}. Кожен одразу годує хряка ще раз.\n"
+            f"Обери, скільки використати, або напиши /feed 10")
+
+
+def parse_qty_arg(text, allow_all=True):
+    """'/feed 10', '/feed x10', '/use energy 10', '/feed всі' -> число, 'all' або None."""
+    for p in (text or '').split()[1:]:
+        raw = p.lower().lstrip('x×х*')
+        if raw.isdigit():
+            return int(raw)
+        if allow_all and raw in ('all', 'max', 'всі', 'все', 'усі', 'уся', 'вся', 'макс'):
+            return 'all'
+    return None
+
+
+def run_energy(message_or_call, user_id, chat_id, qty, mode='energy'):
+    """Спільне для /feed N, /use energy N і кнопок: годує пачкою й повертає (text, markup, ok)."""
+    if qty == 'all':
+        have = energy_count(user_id, chat_id)
+        result, error = feed_bulk(user_id, chat_id, energy=have)
+    elif mode == 'times':
+        result, error = feed_bulk(user_id, chat_id, times=qty)
+    else:
+        result, error = feed_bulk(user_id, chat_id, energy=qty)
+    if error:
+        icon = "⏳" if error.startswith("Ще рано!") else "❌"
+        remind = error.startswith("Ще рано!")
+        return f"{icon} {error}", (feed_reminders.markup() if remind else None), False
+    text = feed_bulk_text(result, user_id, chat_id)
+    wanted = None
+    if mode == 'times' and isinstance(qty, int):
+        wanted = qty
+    elif mode == 'energy' and isinstance(qty, int):
+        wanted = qty + (1 if result['free'] else 0)
+    if wanted and result['fed'] < wanted:
+        text += f"\n\nℹ️ Хотів {wanted}, але енергетиків вистачило лише на {result['fed']}. Купити ще: /buy energy 10"
+    kb = None
+    if result['energy_left'] > 0:
+        text += "\n\n" + energy_prompt(result['energy_left'])
+        kb = energy_markup(user_id, result['energy_left'])
+    return text, kb, True
+
+
+# ============================================
 # КАЗИНО - РУЛЕТКА
 # ============================================
 ROULETTE_HELP = """❌ Приклад: /roulette 10 red
@@ -1340,17 +1617,37 @@ def feed_hryak_cmd(message):
     logger.info(f"🐷 /feed: chat_id={chat_id}, user_id={user_id}")
 
     try:
+        # /feed 10 або /feed всі: кілька годувань за раз (енергетиками)
+        qty = parse_qty_arg(message.text)
+        if qty == 'all' or (isinstance(qty, int) and qty > 1):
+            if isinstance(qty, int) and qty > FEED_BULK_MAX:
+                bot.reply_to(message, f"❌ За раз можна нагодувати до {FEED_BULK_MAX} разів.")
+                return
+            text, kb, _ok = run_energy(message, user_id, chat_id, qty, mode='times')
+            bot.reply_to(message, text, parse_mode="Markdown", reply_markup=kb)
+            return
+
         text, error, result, _extra = feed_full(user_id, chat_id)
 
         if error:
             if error.startswith("Ще рано!"):
-                # Не помилка, а звичайний кулдаун: пропонуємо нагадати
-                bot.reply_to(message, f"⏳ {error}", reply_markup=feed_reminders.markup())
+                # Не помилка, а звичайний кулдаун: пропонуємо нагадати або використати енергетики
+                have = energy_count(user_id, chat_id)
+                if have > 0:
+                    bot.reply_to(message, f"⏳ {error}\n\n{energy_prompt(have)}",
+                                 reply_markup=energy_markup(user_id, have, remind=True))
+                else:
+                    bot.reply_to(message, f"⏳ {error}", reply_markup=feed_reminders.markup())
             else:
                 bot.reply_to(message, f"❌ {error}")
             return
 
-        bot.reply_to(message, text, parse_mode="Markdown")
+        have = energy_count(user_id, chat_id)
+        if have > 0:
+            bot.reply_to(message, text + "\n\n" + energy_prompt(have), parse_mode="Markdown",
+                         reply_markup=energy_markup(user_id, have))
+        else:
+            bot.reply_to(message, text, parse_mode="Markdown")
         logger.info(f"✅ /feed успішно для {user_id}")
     except Exception as e:
         logger.error(f"❌ Помилка /feed: {e}", exc_info=True)
@@ -1396,6 +1693,7 @@ def my_hryak(message):
 🕐 Годування: {feed_status}
 
 /feed - нагодувати (раз на 12 год)
+/feed 10 - нагодувати 10 разів енергетиками
 /name - змінити ім'я"""
 
         # 🖼 Картка хряка картинкою; якщо не вийде, шлемо текст як раніше
@@ -1439,7 +1737,7 @@ def send_pig_card(message, hryak, feed_status):
         )
         caption = (f"🐷 {no_translate(hryak['name'])}\n"
                    f"⚖️ {hryak['weight']} кг · 🕐 {feed_status}\n\n"
-                   "/feed - нагодувати (раз на 12 год)\n/name - змінити ім'я")
+                   "/feed - нагодувати (раз на 12 год)\n/feed 10 - нагодувати 10 разів енергетиками\n/name - змінити ім'я")
         markup = None if feed_ready else feed_reminders.markup()
         return visuals.send_card(bot, message, 'pig', data, caption, markup) is not None
     except Exception as e:
@@ -2627,6 +2925,76 @@ def feed_remind_callback(call):
         bot.answer_callback_query(call.id, "❌ Не вдалося зберегти нагадування, спробуй пізніше.", show_alert=True)
 
 
+def _edit_or_send_md(call, text, kb=None):
+    try:
+        bot.edit_message_text(text, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=kb)
+    except Exception as e:
+        if 'message is not modified' not in str(e):
+            bot.send_message(call.message.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda call: (call.data or '').startswith(('en:', 'enall:', 'enok:', 'enno:')))
+def energy_feed_callback(call):
+    """⚡ Кнопки «використати N енергетиків»: кожен енергетик одразу годує хряка."""
+    try:
+        chat_id = call.message.chat.id
+        me = call.from_user.id
+        parts = call.data.split(':')
+        kind = parts[0]
+        owner = int(parts[1])
+        if owner != me:
+            bot.answer_callback_query(call.id, "❌ Це кнопки іншого гравця. Свої: /feed", show_alert=True)
+            return
+
+        if kind == 'enno':
+            bot.answer_callback_query(call.id)
+            try:
+                bot.edit_message_reply_markup(chat_id, call.message.message_id, reply_markup=None)
+            except Exception:
+                pass
+            return
+
+        if kind == 'enall':
+            have = energy_count(me, chat_id)
+            if have <= 0:
+                bot.answer_callback_query(call.id, "❌ У тебе немає енергетиків. Купити: /buy energy 10", show_alert=True)
+                return
+            if have > ENERGY_PACKS[-1]:
+                # Багато за раз: спершу питаємо
+                nonce = os.urandom(4).hex()
+                kb = types.InlineKeyboardMarkup(row_width=1)
+                kb.add(types.InlineKeyboardButton(f"✅ Так, використати ×{have}", callback_data=f"enok:{me}:{have}:{nonce}"),
+                       types.InlineKeyboardButton("✖️ Скасувати", callback_data=f"enno:{me}"))
+                bot.answer_callback_query(call.id)
+                _edit_or_send_md(call, f"⚡ Використати всі енергетики ({have}) і нагодувати хряка {have} разів?", kb)
+                return
+            qty = have
+        elif kind == 'enok':
+            if not mark_gift_sent(f"enok:{chat_id}:{parts[3]}"):
+                bot.answer_callback_query(call.id, "✅ Вже зроблено.")
+                return
+            qty = int(parts[2])
+        else:
+            qty = int(parts[2])
+            if _shop_too_fast(me):
+                bot.answer_callback_query(call.id, "⏳ Зачекай секунду.")
+                return
+        qty = max(1, min(qty, FEED_BULK_MAX))
+
+        text, kb, ok = run_energy(call, me, chat_id, qty, mode='energy')
+        if not ok:
+            bot.answer_callback_query(call.id, text.replace('**', ''), show_alert=True)
+            return
+        bot.answer_callback_query(call.id, "⚡ Нагодовано!")
+        _edit_or_send_md(call, text, kb)
+    except Exception as e:
+        logger.error(f"❌ energy_feed_callback: {e}", exc_info=True)
+        try:
+            bot.answer_callback_query(call.id, "❌ Не вдалося, спробуй ще раз.", show_alert=True)
+        except Exception:
+            pass
+
+
 @bot.callback_query_handler(func=lambda call: call.data == 'langmenu')
 def language_menu_callback(call):
     """Кнопка мови в меню"""
@@ -3791,7 +4159,7 @@ def referral_reward_after_feed(user_id, chat_id):
 # Описи команд ті самі, що в підказках Telegram, тож переклад en/ru уже є.
 HELP_SECTIONS = [
     ('pig', "🐷 Хряк", [
-        ('grow', "Отримати хряка"), ('feed', "Нагодувати хряка (раз на 12 год)"),
+        ('grow', "Отримати хряка"), ('feed', "Нагодувати хряка (/feed 10 — 10 разів енергетиками)"),
         ('my', "Мій хряк"), ('name', "Перейменувати хряка"),
         ('hryaketop', "Топ хряків чату"), ('globaltop', "Глобальний топ хряків"),
         ('achievements', "Досягнення"), ('mystats', "Моя статистика"),
@@ -3802,7 +4170,7 @@ HELP_SECTIONS = [
         ('balance', "Баланс монет і XP"), ('daily', "Щоденний бонус"),
         ('quests', "3 квести на сьогодні (нагорода сама)"), ('questclaim', "Забрати незабрані нагороди"),
         ('shop', "Магазин"), ('buy', "Купити предмет"),
-        ('inventory', "Інвентар"), ('use', "Використати предмет"),
+        ('inventory', "Інвентар"), ('use', "Використати предмет (/use energy 10 — 10 енергетиків)"),
         ('skins', "Мої скіни"), ('buyskin', "Купити скін"), ('equipskin', "Одягнути скін"),
         ('iteminfo', "Що дає кожен скін і предмет"),
         ('trade', "Обмін монетами"), ('trades', "Активні трейди"),
@@ -4658,6 +5026,7 @@ def shop_cmd(message):
         text += f"/buy <item\\_id> <кількість> - купити пачкою (до {_db.SHOP_MAX_QUANTITY} шт.)\n"
         text += "/inventory - твій інвентар\n"
         text += "/use <item_id> - використати предмет\n"
+        text += "/use energy 10 - 10 енергетиків одразу, кожен годує хряка\n"
         text += "/iteminfo - що дає кожен скін і предмет\n\n"
         text += "**Приклад:** `/buy vitamins 10`\n"
         text += "Або натисни на предмет нижче й обери кількість 👇"
@@ -4877,6 +5246,7 @@ def inventory_cmd(message):
 
         text += "\\*Команди:\\*\n"
         text += "/use \\<item_id\\> \\- використати предмет\n"
+        text += "/use energy 10 \\- 10 енергетиків одразу, кожен годує хряка\n"
         text += "/equipskin \\<назва\\> \\- одягнути скін\n"
         text += "/iteminfo \\- що дає кожен скін і предмет\n"
         text += "/item_trade \\<предмет\\> \\<кількість\\> \\- трейд предметом\n\n"
@@ -4900,8 +5270,18 @@ def use_cmd(message):
             bot.reply_to(message, "❌ Вкажіть предмет!\nПриклад: /use vitamins")
             return
         
-        item_id = parts[1]
-        
+        item_id = parts[1].split()[0]
+
+        # ⚡ /use energy 10: кілька енергетиків одразу, кожен годує хряка
+        if item_id.lower() == ENERGY_ITEM:
+            qty = parse_qty_arg(message.text) or 1
+            if isinstance(qty, int) and (qty < 1 or qty > FEED_BULK_MAX):
+                bot.reply_to(message, f"❌ Кількість має бути від 1 до {FEED_BULK_MAX}.")
+                return
+            text, kb, _ok = run_energy(message, user_id, chat_id, qty, mode='energy')
+            bot.reply_to(message, text, parse_mode="Markdown", reply_markup=kb)
+            return
+
         if not has_item(user_id, chat_id, item_id):
             # Перевіряємо також user_items (предмети з трейдів)
             user_items = get_user_items(user_id, chat_id)
@@ -8663,6 +9043,16 @@ def use_item_cmd(message):
 
         item_id = parts[1]
 
+        # ⚡ /use_item energy 10 — те саме, що /use energy 10
+        if item_id.lower() == ENERGY_ITEM:
+            qty = parse_qty_arg(message.text) or 1
+            if isinstance(qty, int) and (qty < 1 or qty > FEED_BULK_MAX):
+                bot.reply_to(message, f"❌ Кількість має бути від 1 до {FEED_BULK_MAX}.")
+                return
+            text, kb, _ok = run_energy(message, user_id, chat_id, qty, mode='energy')
+            bot.reply_to(message, text, parse_mode="Markdown", reply_markup=kb)
+            return
+
         # Спочатку пробуємо знайти предмет в shop інвентарі (user_inventory)
         inventory = get_user_inventory(user_id, chat_id)
         inv_item = None
@@ -11550,7 +11940,7 @@ def boss_attack_callback(call):
             pass
 
 
-SMOKE_BUTTONS = ['buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive']
+SMOKE_BUTTONS = ['en:111:1', 'en:111:5', 'enall:111', 'enno:111', 'buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive']
 
 
 # ============================================
@@ -12517,7 +12907,7 @@ try:
         types.BotCommand("language", "Змінити мову / Language / Язык"),
         types.BotCommand("snowball", "Кинути сніжку (до 14 січня)"),
         types.BotCommand("grow", "Отримати хряка"),
-        types.BotCommand("feed", "Нагодувати хряка (раз на 12 год)"),
+        types.BotCommand("feed", "Нагодувати хряка (/feed 10 — 10 разів енергетиками)"),
         types.BotCommand("my", "Мій хряк"),
         types.BotCommand("name", "Перейменувати хряка"),
         types.BotCommand("hryaketop", "Топ хряків чату"),
@@ -12533,7 +12923,7 @@ try:
         types.BotCommand("shop", "Магазин"),
         types.BotCommand("buy", "Купити предмет"),
         types.BotCommand("inventory", "Інвентар"),
-        types.BotCommand("use", "Використати предмет"),
+        types.BotCommand("use", "Використати предмет (/use energy 10 — 10 енергетиків)"),
         types.BotCommand("skins", "Мої скіни"),
         types.BotCommand("buyskin", "Купити скін"),
         types.BotCommand("equipskin", "Одягнути скін"),
@@ -12872,6 +13262,7 @@ def api_get_user():
                     'can_feed': can_feed,
                     'next_feed_at': next_feed_at
                 } if hryak else None,
+                'energy': energy_count(user_id, chat_id or -1),
                 'server_time': int(time.time()),
                 'skin': equipped_skin,
                 'stats': stats,
@@ -13044,6 +13435,45 @@ def api_feed_hryak():
             return jsonify({'success': False, 'message': 'User ID required'}), 400
 
         lang = i18n.get_lang(user_id)
+
+        # ⚡ Кілька енергетиків одразу: {"energy": 10} або {"energy": "all"}
+        raw_energy = (data or {}).get('energy')
+        if raw_energy not in (None, '', 0, '0'):
+            if raw_energy == 'all':
+                qty = energy_count(user_id, chat_id)
+            else:
+                try:
+                    qty = int(raw_energy)
+                except (TypeError, ValueError):
+                    qty = 0
+            if qty < 1 or qty > FEED_BULK_MAX:
+                return jsonify({'success': False, 'message': i18n.translate(
+                    "Немає енергетиків" if raw_energy == 'all' else f"Кількість має бути від 1 до {FEED_BULK_MAX}", lang)}), 400
+            request_id = str((data or {}).get('request_id') or '')[:64]
+            if request_id and not _webapp_buy_once(user_id, 'feed:' + request_id):
+                return jsonify({'success': False, 'duplicate': True, 'message': 'Вже зроблено'}), 409
+            bres, berror = feed_bulk(user_id, chat_id, energy=qty)
+            if berror:
+                return jsonify({'success': False, 'message': i18n.translate(berror, lang)}), 400
+            return jsonify({
+                'success': True,
+                'data': {
+                    'old_weight': bres['old_weight'],
+                    'new_weight': bres['new_weight'],
+                    'change': bres['new_weight'] - bres['old_weight'],
+                    'feed_count': bres['feed_count'],
+                    'fed': bres['fed'],
+                    'energy_used': bres['energy_used'],
+                    'energy_left': bres['energy_left'],
+                    'free': bres['free'],
+                    'best': bres['best'],
+                    'worst': bres['worst'],
+                    'coins': bres['coins'] + bres['wallet'],
+                    'xp': bres['xp'],
+                    'extra': [i18n.translate(x.replace('**', ''), lang) for x in bres['extra']],
+                }
+            }), 200
+
         _text, error, result, extra = feed_full(user_id, chat_id)
         if error:
             return jsonify({'success': False, 'message': i18n.translate(error, lang)}), 400
@@ -13480,6 +13910,21 @@ def api_use_item():
 
         if not user_id or not item_id:
             return jsonify({'success': False, 'message': 'Missing parameters'}), 400
+
+        # ⚡ Енергетик: кожен одразу годує хряка (кількість — quantity)
+        if str(item_id).lower() == ENERGY_ITEM:
+            try:
+                qty = int(data.get('quantity') or 1)
+            except (TypeError, ValueError):
+                qty = 0
+            if qty < 1 or qty > FEED_BULK_MAX:
+                return jsonify({'success': False, 'message': f'Кількість має бути від 1 до {FEED_BULK_MAX}'}), 400
+            bres, berror = feed_bulk(user_id, chat_id, energy=qty)
+            if berror:
+                return jsonify({'success': False, 'message': i18n.translate(berror, i18n.get_lang(user_id))}), 400
+            return jsonify({'success': True, 'fed': bres['fed'], 'energy_used': bres['energy_used'],
+                            'energy_left': bres['energy_left'],
+                            'change': bres['new_weight'] - bres['old_weight']}), 200
 
         # Check if user has the item
         if not has_item(user_id, chat_id, item_id):

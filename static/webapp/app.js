@@ -142,6 +142,7 @@ function initApp() {
     // Their text and state are set by updateFeedButtons() once user data arrives.
     tg.MainButton.onClick(feedHryak);
     document.getElementById('feedBtn').addEventListener('click', feedHryak);
+    setupEnergyPanel();
     setInterval(updateFeedButtons, 30000);
 
     // Load initial data
@@ -225,11 +226,13 @@ async function loadUserData() {
 
                 feedState.hasHryak = true;
                 feedState.nextFeedAt = user.hryak.can_feed ? 0 : (user.hryak.next_feed_at || 0);
+                updateEnergyPanel(Number(user.energy) || 0);
             } else {
                 console.log('No hryak found');
                 document.getElementById('hryakName').textContent = 'Немає хряка';
                 feedState.hasHryak = false;
                 feedState.nextFeedAt = 0;
+                updateEnergyPanel(0);
             }
             // Difference between server clock and this device's clock, in seconds
             if (user.server_time) {
@@ -797,6 +800,135 @@ function feedHryak() {
     }
 }
 
+// ⚡ Кілька енергетиків за раз: кожен енергетик одразу годує хряка
+const ENERGY_PACKS = [1, 5, 10];
+const ENERGY_MAX = 1000;
+let energyHave = 0;
+let energyQty = 1;
+let usingEnergy = false;
+
+function clampEnergy(value) {
+    const n = Math.floor(Number(value));
+    const max = Math.max(1, Math.min(energyHave, ENERGY_MAX));
+    if (!Number.isFinite(n) || n < 1) return 1;
+    return Math.min(n, max);
+}
+
+function setEnergyQty(qty, fromInput) {
+    energyQty = clampEnergy(qty);
+    const input = document.getElementById('energyQty');
+    if (input && !fromInput) input.value = energyQty;
+    document.querySelectorAll('#energyChips .qty-chip').forEach(chip => {
+        const v = chip.dataset.qty === 'all' ? energyHave : Number(chip.dataset.qty);
+        chip.classList.toggle('active', v === energyQty);
+    });
+    const btn = document.getElementById('energyBtn');
+    if (btn) {
+        btn.textContent = `⚡ Використати ×${energyQty}`;
+        btn.disabled = usingEnergy || energyHave < 1;
+    }
+}
+
+function updateEnergyPanel(have) {
+    energyHave = Math.max(0, Number(have) || 0);
+    const panel = document.getElementById('energyPanel');
+    if (!panel) return;
+    if (!feedState.hasHryak || energyHave < 1) {
+        panel.style.display = 'none';
+        return;
+    }
+    panel.style.display = '';
+    document.getElementById('energyCount').textContent = energyHave;
+    const input = document.getElementById('energyQty');
+    if (input) input.max = Math.min(energyHave, ENERGY_MAX);
+    const chips = document.getElementById('energyChips');
+    const packs = ENERGY_PACKS.filter(q => q <= energyHave);
+    let html = packs.map(q => `<button type="button" class="qty-chip" data-qty="${q}">×${q}</button>`).join('');
+    if (energyHave > 1 && !packs.includes(energyHave)) {
+        html += `<button type="button" class="qty-chip" data-qty="all">Всі ×${energyHave}</button>`;
+    }
+    chips.innerHTML = html;
+    chips.querySelectorAll('.qty-chip').forEach(chip => {
+        chip.addEventListener('click', () => setEnergyQty(chip.dataset.qty === 'all' ? energyHave : chip.dataset.qty));
+    });
+    setEnergyQty(energyQty);
+}
+
+function setupEnergyPanel() {
+    const panel = document.getElementById('energyPanel');
+    if (!panel) return;
+    panel.querySelectorAll('.qty-step').forEach(step => {
+        step.addEventListener('click', () => setEnergyQty(energyQty + Number(step.dataset.step)));
+    });
+    const input = document.getElementById('energyQty');
+    input.addEventListener('input', () => {
+        if (input.value === '') return;
+        setEnergyQty(input.value, true);
+    });
+    input.addEventListener('blur', () => setEnergyQty(input.value || 1));
+    document.getElementById('energyBtn').addEventListener('click', () => useEnergy(energyQty));
+}
+
+function useEnergy(qty) {
+    if (usingEnergy || !feedState.hasHryak || energyHave < 1) return;
+    qty = clampEnergy(qty);
+    const extraFree = feedSecondsLeft() <= 0 ? ' Хряка вже можна годувати, тож буде ще +1 звичайне годування.' : '';
+    usingEnergy = true;
+    setEnergyQty(qty);
+    const requestId = newRequestId();
+    const done = () => {
+        usingEnergy = false;
+        setEnergyQty(energyQty);
+    };
+    try {
+        tg.showConfirm(`Використати енергетиків: ${qty} і нагодувати хряка ${qty} разів?${extraFree}`, async (confirm) => {
+            if (!confirm) {
+                done();
+                return;
+            }
+            showLoading(true);
+            try {
+                const response = await apiFetch(`${API_BASE}/feed`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        user_id: userData.id,
+                        chat_id: userData.chat_id || -1,
+                        energy: qty,
+                        request_id: requestId
+                    })
+                });
+                const data = await response.json();
+                if (data.success) {
+                    const d = data.data;
+                    let msg = `Нагодовано разів: ${d.fed}\n`;
+                    msg += `⚡ Використано енергетиків: ${d.energy_used}${d.free ? ' (+1 звичайне годування)' : ''}. Залишилось: ${d.energy_left}\n`;
+                    msg += `Вага: ${d.old_weight} → ${d.new_weight} кг (${d.change >= 0 ? '+' : ''}${d.change})\n`;
+                    if (d.fed > 1) msg += `Найкраще годування: ${d.best >= 0 ? '+' : ''}${d.best} кг, найгірше: ${d.worst >= 0 ? '+' : ''}${d.worst} кг\n`;
+                    msg += `💰 Нагорода: +${d.coins} монет, +${d.xp} XP`;
+                    if ((d.extra || []).length) msg += '\n\n' + d.extra.join('\n');
+                    showResultSheet('⚡ Хряк наївся!', msg);
+                } else if (!data.duplicate) {
+                    tg.showAlert(data.message || 'Помилка годування');
+                }
+            } catch (error) {
+                console.error('Error using energy:', error);
+                tg.showAlert('Помилка годування');
+            } finally {
+                showLoading(false);
+                usingEnergy = false;
+                await loadUserData();
+                setEnergyQty(energyQty);
+                loadInventory();
+                refreshNyEvent();
+            }
+        });
+    } catch (error) {
+        console.error('Error opening energy confirm:', error);
+        done();
+    }
+}
+
 function clampQty(value) {
     const n = Math.floor(Number(value));
     if (!Number.isFinite(n) || n < 1) return 1;
@@ -960,6 +1092,14 @@ async function buySkin(skinName, price) {
 }
 
 async function useItem(itemId) {
+    // ⚡ Енергетики використовуються пачкою з картки хряка (вкладка «Профіль»)
+    if (itemId === 'energy' && feedState.hasHryak && energyHave > 0) {
+        const homeTab = document.querySelector('.tab-btn[data-tab="profile"]');
+        if (homeTab) homeTab.click();
+        const panel = document.getElementById('energyPanel');
+        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+    }
     try {
         const requestBody = {
             user_id: userData.id,
