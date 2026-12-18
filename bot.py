@@ -289,7 +289,17 @@ import db as _db
 # ============================================
 # НАГОРОДИ ЗА РІВНІ (третє оновлення)
 # ============================================
-LEVEL_COINS_PER_LEVEL = 25   # за рівень N: 25×N монет
+LEVEL_COINS_PER_LEVEL = 25   # за рівень N: 25×N монет...
+LEVEL_COINS_CAP = 300        # ...але не більше 300 (з 12-го рівня).
+# Чому стеля: рівень = 100 XP = 50 годувань = 50 енергетиків по 50 монет = 2500 монет.
+# Навіть із максимальною «Скарбничкою» і найкращим скіном годування повертає ~1840 монет,
+# тож нагорода за рівень має лишатися значно меншою за ~650, інакше
+# «рівень → монети → енергетики → рівень» окупає себе і хряка качають без кінця.
+
+
+def level_coins(level):
+    """Монети за досягнення рівня level."""
+    return min(LEVEL_COINS_PER_LEVEL * int(level), LEVEL_COINS_CAP)
 
 
 def level_milestone_items(level):
@@ -315,7 +325,7 @@ def grant_level_rewards(user_id, chat_id):
         if not got:
             return
         lo, hi = got
-        coins = sum(LEVEL_COINS_PER_LEVEL * lvl for lvl in range(lo, hi + 1))
+        coins = sum(level_coins(lvl) for lvl in range(lo, hi + 1))
         _db.add_coins(user_id, chat_id, coins, apply_skin_bonus=False)
         labels = []
         for lvl in range(lo, hi + 1):
