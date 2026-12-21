@@ -48,5 +48,16 @@ n = c7.execute("SELECT count(*) FROM backup.snapshots WHERE tbl = 'hryaky'").fet
 c7.close()
 check(n == 1, 'у копії є таблиця hryaky')
 
+# День закоханих: 7–15 лютого за Києвом
+w = db.seasonal_window_for_year('valentine', 2027)
+check(w == (db._kyiv_ts(2027, 2, 7), db._kyiv_ts(2027, 2, 16)), 'вікно Дня закоханих 7–15 лютого')
+check(db.seasonal_window('valentine', db._kyiv_ts(2027, 2, 10)) == w, '10 лютого івент іде')
+# Вікторина чату: лише одна перша правильна відповідь
+check(db.quiz_party_start(-5, 1), 'вікторина почалась')
+check(not db.quiz_party_start(-5, 2), 'другий раунд поки йде перший не починається')
+db.quiz_party_set_question(-5, 1, 0, 7)
+check(db.quiz_party_answer(-5, 1, 0, 11) and not db.quiz_party_answer(-5, 1, 0, 12), 'перша правильна відповідь лише одна')
+db.quiz_party_end(-5, 1)
+check(db.quiz_party_start(-5, 3), 'після кінця можна нову')
 print('pool OK' if ok else 'pool FAILED')
 sys.exit(0 if ok else 1)
