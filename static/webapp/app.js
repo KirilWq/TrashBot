@@ -132,8 +132,17 @@ function initApp() {
     document.getElementById('username').textContent = userData.username;
     document.getElementById('userAvatar').textContent = userData.first_name.charAt(0).toUpperCase();
 
+    // Шапка й тло Telegram у кольорі застосунку
+    try {
+        if (tg.setHeaderColor) tg.setHeaderColor('#0f0f1a');
+        if (tg.setBackgroundColor) tg.setBackgroundColor('#0f0f1a');
+    } catch (e) { /* старі клієнти Telegram */ }
+
     // Setup tabs
     setupTabs();
+    setupStars();
+    const wantTab = new URLSearchParams(location.search).get('tab') || tg.initDataUnsafe?.start_param;
+    if (wantTab && document.getElementById(wantTab)) selectTab(wantTab);
 
     // Setup chat selector
     loadUserChats();
@@ -165,28 +174,24 @@ function setupTabs() {
 
     tabBtns.forEach(btn => {
         btn.addEventListener('click', () => {
-            const tabId = btn.dataset.tab;
-            currentTab = tabId; // Save current tab
-
-            // Update buttons
-            tabBtns.forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-
-            // Update content
-            tabContents.forEach(content => {
-                content.classList.remove('active');
-                if (content.id === tabId) {
-                    content.classList.add('active');
-                }
-            });
-
-            // Load tab-specific data
-            loadTabData(tabId);
-            
-            console.log(`Switched to tab: ${tabId}`);
+            if (btn.dataset.tab !== currentTab) haptic('selection');
+            selectTab(btn.dataset.tab);
         });
     });
 }
+
+function selectTab(tabId) {
+    const btn = document.querySelector(`.tab-btn[data-tab="${tabId}"]`);
+    if (!btn) return;
+    currentTab = tabId; // Save current tab
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.id === tabId));
+    btn.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    loadTabData(tabId);
+}
+
+let userLoadedOnce = false;
 
 async function loadUserData() {
     if (!userData.id) {
@@ -194,7 +199,8 @@ async function loadUserData() {
         return;
     }
 
-    showLoading(true);
+    // Повноекранне завантаження лише вперше: автооновлення кожні 20 с не блимає екраном
+    if (!userLoadedOnce) showLoading(true);
 
     try {
         // Get user data from API - завжди відправляємо chat_id (навіть якщо null/0)
@@ -208,10 +214,14 @@ async function loadUserData() {
 
         if (data.success) {
             const user = data.data;
-            console.log('User data:', user);
+            userLoadedOnce = true;
+            renderUserBadge(user.badge || '');
+            const xpNow = Number(user.xp) || 0;
+            const xpBar = document.getElementById('xpBar');
+            if (xpBar) xpBar.style.width = `${Math.max(0, Math.min(100, xpNow))}%`;
 
             // Update header
-            document.getElementById('coins').textContent = user.coins || 0;
+            document.getElementById('coins').textContent = fmtNum(user.coins || 0);
             currentCoins = Number(user.coins) || 0;
             updateShopTotals();
             document.getElementById('xp').textContent = user.xp || 0;
@@ -312,6 +322,9 @@ function loadTabData(tabId) {
         case 'leaderboard':
             loadLeaderboard();
             loadGlobalLeaderboard();
+            break;
+        case 'stars':
+            loadStars();
             break;
     }
 }
@@ -425,10 +438,12 @@ async function loadSkins() {
                     <div class="name">${skin.display_name}</div>
                     <div class="desc">${skin.description}</div>
                     ${effectsHtml(skin.effects)}
-                    <div class="price">${skin.rarity === 'event' ? '❄️' : '💰 ' + skin.price}</div>
+                    <div class="price">${skin.rarity === 'event' ? '❄️' : skin.rarity === 'stars' ? '⭐ за зірки' : '💰 ' + fmtNum(skin.price)}</div>
                     ${skin.rarity === 'event'
                         ? eventSkinButton(skin, ny)
-                        : `<button class="btn btn-primary" onclick="buySkin('${skin.name}', ${skin.price})">Купити</button>`}
+                        : skin.rarity === 'stars'
+                            ? `<button class="btn btn-stars" onclick="selectTab('stars'); selectStarsCat('skins')">⭐ У донаті</button>`
+                            : `<button class="btn btn-primary" onclick="buySkin('${skin.name}', ${skin.price})">Купити</button>`}
                 `;
                 container.appendChild(skinEl);
             });
@@ -632,7 +647,7 @@ async function loadLeaderboard() {
                     <div class="leaderboard-info">
                         <span class="leaderboard-avatar">${skinIcon}</span>
                         <div class="leaderboard-details">
-                            <span class="leaderboard-name">${escapeHtml(player.name || 'Невідомо')} (${escapeHtml(username)})</span>
+                            <span class="leaderboard-name">${escapeHtml(player.name || 'Невідомо')} ${player.badge ? `<span class="lb-badge">${escapeHtml(player.badge)}</span>` : ''}<span class="lb-user">${escapeHtml(username)}</span></span>
                             <span class="leaderboard-value">${player.weight} кг</span>
                         </div>
                     </div>
@@ -674,7 +689,7 @@ async function loadGlobalLeaderboard() {
                     <div class="leaderboard-info">
                         <span class="leaderboard-avatar">${skinIcon}</span>
                         <div class="leaderboard-details">
-                            <span class="leaderboard-name">${escapeHtml(player.name || 'Невідомо')} (${escapeHtml(username)})</span>
+                            <span class="leaderboard-name">${escapeHtml(player.name || 'Невідомо')} ${player.badge ? `<span class="lb-badge">${escapeHtml(player.badge)}</span>` : ''}<span class="lb-user">${escapeHtml(username)}</span></span>
                             <span class="leaderboard-value">${player.weight} кг</span>
                         </div>
                     </div>
@@ -786,11 +801,11 @@ function feedHryak() {
                     const msg = `Вага: ${d.old_weight} → ${d.new_weight} кг (${d.change >= 0 ? '+' : ''}${d.change})` + extra;
                     showResultSheet('🍽️ Хряк наївся!', msg);
                 } else {
-                    tg.showAlert(data.message || 'Помилка годування');
+                    toast(data.message || 'Помилка годування', 'error');
                 }
             } catch (error) {
                 console.error('Error feeding:', error);
-                tg.showAlert('Помилка годування');
+                toast('Помилка годування', 'error');
             } finally {
                 showLoading(false);
                 feeding = false;
@@ -915,11 +930,11 @@ function useEnergy(qty) {
                     if ((d.extra || []).length) msg += '\n\n' + d.extra.join('\n');
                     showResultSheet('⚡ Хряк наївся!', msg);
                 } else if (!data.duplicate) {
-                    tg.showAlert(data.message || 'Помилка годування');
+                    toast(data.message || 'Помилка годування', 'error');
                 }
             } catch (error) {
                 console.error('Error using energy:', error);
-                tg.showAlert('Помилка годування');
+                toast('Помилка годування', 'error');
             } finally {
                 showLoading(false);
                 usingEnergy = false;
@@ -1036,15 +1051,15 @@ async function buyItem(itemId, price, quantity = 1, name = '') {
                         currentCoins = data.balance;
                         document.getElementById('coins').textContent = data.balance;
                     }
-                    tg.showAlert(quantity > 1 ? `Куплено ×${quantity}. Витрачено: ${data.total ?? total} монет` : 'Куплено!');
+                    toast(quantity > 1 ? `Куплено ×${quantity}. Витрачено: ${data.total ?? total} монет` : 'Куплено!', 'success');
                     loadUserData();
                     loadInventory();
                 } else if (!data.duplicate) {
-                    tg.showAlert(data.message || 'Помилка купівлі');
+                    toast(data.message || 'Помилка купівлі', 'error');
                 }
             } catch (error) {
                 console.error('Error buying item:', error);
-                tg.showAlert('Помилка купівлі');
+                toast('Помилка купівлі', 'error');
             } finally {
                 showLoading(false);
                 buyingItems.delete(itemId);
@@ -1081,15 +1096,15 @@ async function buySkin(skinName, price) {
                 console.log('Buy skin response:', data);
 
                 if (data.success) {
-                    tg.showAlert('Куплено!');
+                    toast('Куплено!', 'success');
                     loadUserData();
                     loadMySkins();
                 } else {
-                    tg.showAlert(data.message || 'Помилка купівлі');
+                    toast(data.message || 'Помилка купівлі', 'error');
                 }
             } catch (error) {
                 console.error('Error buying skin:', error);
-                tg.showAlert('Помилка купівлі');
+                toast('Помилка купівлі', 'error');
             } finally {
                 showLoading(false);
             }
@@ -1125,15 +1140,15 @@ async function useItem(itemId) {
         console.log('Use item response:', data);
 
         if (data.success) {
-            tg.showAlert('Використано!');
+            toast('Використано!', 'success');
             loadUserData();
             loadInventory();
         } else {
-            tg.showAlert(data.message || 'Помилка використання');
+            toast(data.message || 'Помилка використання', 'error');
         }
     } catch (error) {
         console.error('Error using item:', error);
-        tg.showAlert('Помилка використання');
+        toast('Помилка використання', 'error');
     }
 }
 
@@ -1157,15 +1172,15 @@ async function equipSkin(skinName) {
         console.log('Equip skin response:', data);
 
         if (data.success) {
-            tg.showAlert('Одягнуто!');
+            toast('Одягнуто!', 'success');
             loadUserData();
             loadMySkins();
         } else {
-            tg.showAlert(data.message || 'Помилка');
+            toast(data.message || 'Помилка', 'error');
         }
     } catch (error) {
         console.error('Error equipping skin:', error);
-        tg.showAlert('Помилка');
+        toast('Помилка', 'error');
     }
 }
 
@@ -1387,5 +1402,188 @@ async function loadToday() {
         }
     } catch (error) {
         console.error('Error loading today:', error);
+    }
+}
+
+
+// ============================================
+// ✨ Дрібниці інтерфейсу: числа, вібрація, сповіщення
+// ============================================
+function fmtNum(n) {
+    return (Number(n) || 0).toLocaleString('uk-UA').replace(/\u00a0/g, ' ');
+}
+
+function haptic(kind) {
+    const h = tg.HapticFeedback;
+    if (!h) return;
+    try {
+        if (kind === 'selection') h.selectionChanged();
+        else if (kind === 'success' || kind === 'error' || kind === 'warning') h.notificationOccurred(kind);
+        else h.impactOccurred(kind || 'light');
+    } catch (e) { /* немає вібрації */ }
+}
+
+// Коротке сповіщення внизу екрана замість вікна, яке треба закривати
+function toast(message, kind = 'info') {
+    const box = document.getElementById('toasts');
+    if (!box) { tg.showAlert(message); return; }
+    const el = document.createElement('div');
+    el.className = `toast toast-${kind}`;
+    el.textContent = message;
+    box.appendChild(el);
+    haptic(kind === 'error' ? 'error' : kind === 'success' ? 'success' : 'light');
+    requestAnimationFrame(() => el.classList.add('show'));
+    setTimeout(() => {
+        el.classList.remove('show');
+        setTimeout(() => el.remove(), 300);
+    }, kind === 'error' ? 4000 : 2600);
+}
+
+function renderUserBadge(icon) {
+    const el = document.getElementById('userBadge');
+    if (!el) return;
+    el.textContent = icon || '';
+    el.style.display = icon ? 'inline-block' : 'none';
+}
+
+// ============================================
+// ⭐ Донат за зірки Telegram
+// ============================================
+let starsData = null;
+let starsCat = 'coins';
+let starsBusy = false;
+
+function setupStars() {
+    const tipBtn = document.getElementById('tipBtn');
+    if (tipBtn) tipBtn.addEventListener('click', () => {
+        const n = parseInt(document.getElementById('tipAmount').value, 10);
+        const min = starsData?.tip_min || 1, max = starsData?.tip_max || 10000;
+        if (!n || n < min || n > max) {
+            toast(`Сума: ${min}–${max} ⭐`, 'error');
+            return;
+        }
+        buyStars('tip', n);
+    });
+}
+
+async function loadStars() {
+    try {
+        const chatId = userData.chat_id || -1;
+        const response = await apiFetch(`${API_BASE}/stars?chat_id=${chatId}`);
+        const data = await response.json();
+        if (!data.success) {
+            document.getElementById('starsItems').innerHTML = `<div class="empty-state">${escapeHtml(data.message || 'Магазин зараз не відкрився')}</div>`;
+            return;
+        }
+        starsData = data.data;
+        renderStars();
+    } catch (error) {
+        console.error('Error loading stars shop:', error);
+        document.getElementById('starsItems').innerHTML = '<div class="empty-state">Магазин зараз не відкрився. Спробуй ще раз.</div>';
+    }
+}
+
+function selectStarsCat(cat) {
+    starsCat = cat;
+    if (starsData) renderStars();
+}
+
+function renderStars() {
+    const d = starsData;
+    document.getElementById('starsTotal').textContent = fmtNum(d.total_stars);
+
+    const badges = document.getElementById('starsBadges');
+    badges.innerHTML = d.badges.map(b => `
+        <button class="badge-pill ${b.owned ? 'owned' : 'locked'} ${b.shown ? 'shown' : ''}" data-badge="${escapeHtml(b.id)}" ${b.owned ? '' : 'disabled'}>
+            <span class="badge-icon">${escapeHtml(b.icon)}</span>
+            <span class="badge-name">${escapeHtml(b.name)}</span>
+            ${b.shown ? '<span class="badge-state">✓</span>' : (b.owned ? '' : '<span class="badge-state">🔒</span>')}
+        </button>`).join('');
+    badges.querySelectorAll('.badge-pill.owned').forEach(el => el.addEventListener('click', () => {
+        const id = el.dataset.badge;
+        const isShown = el.classList.contains('shown');
+        setBadge(isShown ? '' : id);
+    }));
+
+    const cats = document.getElementById('starsCats');
+    cats.innerHTML = d.categories.map(c => `<button class="chip ${c.id === starsCat ? 'active' : ''}" data-cat="${c.id}">${escapeHtml(c.title)}</button>`).join('');
+    cats.querySelectorAll('.chip').forEach(el => el.addEventListener('click', () => { haptic('selection'); selectStarsCat(el.dataset.cat); }));
+
+    const cat = d.categories.find(c => c.id === starsCat) || d.categories[0];
+    const grid = document.getElementById('starsItems');
+    grid.innerHTML = cat.items.map(item => `
+        <div class="star-card ${item.owned ? 'owned' : ''}">
+            <div class="star-card-title">${escapeHtml(item.title)}</div>
+            <div class="star-card-desc">${escapeHtml(item.desc)}</div>
+            ${effectsHtml(item.effects)}
+            ${item.owned
+                ? '<button class="btn" disabled>✅ Уже є</button>'
+                : `<button class="btn btn-stars" data-buy="${escapeHtml(item.id)}">⭐ ${fmtNum(item.stars)}</button>`}
+        </div>`).join('');
+    grid.querySelectorAll('[data-buy]').forEach(el => el.addEventListener('click', () => buyStars(el.dataset.buy)));
+    document.getElementById('starsTip').style.display = starsCat === 'tips' ? 'block' : 'none';
+
+    const hist = document.getElementById('starsHistory');
+    hist.innerHTML = d.history.length ? d.history.map(o => `
+        <div class="stars-history-item">
+            <span>№${o.id} · ${escapeHtml(o.title)}</span>
+            <span class="${o.status === 'refunded' ? 'refunded' : ''}">${o.stars} ⭐${o.status === 'refunded' ? ' ↩️' : ''}</span>
+        </div>`).join('') : '<div class="empty-state">Покупок ще немає</div>';
+}
+
+async function buyStars(productId, stars) {
+    if (starsBusy) return;
+    if (!tg.openInvoice) {
+        toast('Онови Telegram, щоб платити зірками', 'error');
+        return;
+    }
+    starsBusy = true;
+    haptic('medium');
+    try {
+        const response = await apiFetch(`${API_BASE}/stars/invoice`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ product_id: productId, chat_id: userData.chat_id || -1, stars })
+        });
+        const data = await response.json();
+        if (!data.success) {
+            toast(data.message || 'Не вдалося створити рахунок', 'error');
+            starsBusy = false;
+            return;
+        }
+        tg.openInvoice(data.link, (status) => {
+            starsBusy = false;
+            if (status === 'paid') {
+                toast('🎉 Дякуємо! Товар уже йде до тебе', 'success');
+                // Товар видається, коли Telegram повідомить бота про оплату: оновлюємо кілька разів
+                [1500, 4000, 8000].forEach(ms => setTimeout(() => { loadStars(); loadUserData(); }, ms));
+            } else if (status === 'failed') {
+                toast('Оплата не пройшла', 'error');
+            }
+        });
+    } catch (error) {
+        console.error('Error creating invoice:', error);
+        toast('Не вдалося створити рахунок', 'error');
+        starsBusy = false;
+    }
+}
+
+async function setBadge(badgeId) {
+    try {
+        const response = await apiFetch(`${API_BASE}/stars/badge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ badge_id: badgeId || null })
+        });
+        const data = await response.json();
+        if (data.success) {
+            toast(badgeId ? 'Значок показується біля імені' : 'Значок сховано', 'success');
+            loadStars();
+            loadUserData();
+        } else {
+            toast(data.message || 'Не вдалося змінити значок', 'error');
+        }
+    } catch (error) {
+        toast('Не вдалося змінити значок', 'error');
     }
 }

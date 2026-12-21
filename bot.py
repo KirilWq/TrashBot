@@ -1040,6 +1040,17 @@ BUFF_ITEMS = {
     'shield': ('shield', 10, 30 * 86400, "🛡️ **Щит одягнено!**\n\nНаступна програна дуель забере на 10% ваги менше."),
 }
 EVENT_ONLY_RARITY = 'event'  # скіни за івент, у продаж не йдуть
+STARS_ONLY_RARITY = 'stars'  # скіни лише за зірки Telegram (/stars)
+NOT_FOR_COINS = (EVENT_ONLY_RARITY, STARS_ONLY_RARITY)
+
+
+def skin_price_text(skin):
+    """Ціна скіна для гравця: монети, івент або зірки."""
+    if skin.get('rarity') == EVENT_ONLY_RARITY:
+        return "лише за новорічний івент ❄️"
+    if skin.get('rarity') == STARS_ONLY_RARITY:
+        return "лише за зірки ⭐ (/stars)"
+    return f"{skin['price']} монет"
 hryaky_data = {}  # Порожній словник — дані завантажуються з БД при старті
 
 def save_hryak(hryak):
@@ -1837,6 +1848,9 @@ def my_hryak(message):
                 feed_status = f"⏳ Ще {hours} год {minutes} хв"
 
         hryak_name = no_translate(hryak['name'])
+        _badge = stars_shop.badge_icon(user_id)
+        if _badge:
+            hryak_name = f"{hryak_name} {_badge}"
 
         text = f"""🐷 {hryak_name}
 
@@ -1888,7 +1902,8 @@ def send_pig_card(message, hryak, feed_status):
             feed_ready=feed_ready, feed_left=feed_status.replace('⏳ Ще ', ''),
             history=history,
         )
-        caption = (f"🐷 {no_translate(hryak['name'])}\n"
+        _badge = stars_shop.badge_icon(user_id)
+        caption = (f"🐷 {no_translate(hryak['name'])}{' ' + _badge if _badge else ''}\n"
                    f"⚖️ {hryak['weight']} кг · 🕐 {feed_status}\n\n"
                    "/feed - нагодувати (раз на 12 год)\n/feed 10 - нагодувати 10 разів енергетиками\n/name - змінити ім'я")
         markup = None if feed_ready else feed_reminders.markup()
@@ -1983,7 +1998,8 @@ def top_hryaky(message):
 
             # Екрануємо спеціальні символи в імені
             name = hryak['name'][:20].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
-            text += f"{emoji} {name} - {hryak['weight']} кг\n"
+            badge = stars_shop.badge_icon(hryak.get('user_id'))
+            text += f"{emoji} {name}{' ' + badge if badge else ''} - {hryak['weight']} кг\n"
 
         bot.reply_to(message, text)
     except Exception as e:
@@ -4968,6 +4984,11 @@ HELP_SECTIONS = [
         ('members', "Учасники чату"), ('id', "Дізнатися ID"),
         ('mute', "Замутити (адміни)"), ('ban', "Забанити (адміни)"),
         ('warn', "Попередження (адміни)"), ('provin', "Дати провину (адміни)"),
+    ]),
+    ('stars', "⭐ Донат", [
+        ('stars', "Донат за зірки: монети, скіни, значки"), ('donate', "Підтримати на свою суму (/donate 50)"),
+        ('mystars', "Мої покупки за зірки"), ('badge', "Обрати значок біля імені"),
+        ('paysupport', "Підтримка оплат і повернення"),
     ]),
     ('settings', "⚙️ Налаштування", [
         ('start', "Запустити бота"), ('menu', "Меню команд"),
@@ -12482,7 +12503,7 @@ def skins_cmd(message):
             text = f"""{skin['icon']} **{skin['display_name']}**
 
 {skin['description']}
-💰 Ціна: {"лише за новорічний івент ❄️" if skin['rarity'] == EVENT_ONLY_RARITY else str(skin['price']) + " монет"}
+💰 Ціна: {skin_price_text(skin)}
 ⭐ Рідкість: {skin['rarity'].upper()} {rarity_emoji}"""
             
             text += "\n\n🎁 *Що дає (коли одягнений):*\n" + "\n".join(item_info.skin_effect_lines(skin))
@@ -12519,7 +12540,7 @@ def skins_cmd(message):
             text = "🎨 **МАГАЗИН СКІНІВ**\n\n"
             for skin in all_skins:
                 rarity_emoji = "⚪" if skin['rarity'] == 'common' else "🟢" if skin['rarity'] == 'rare' else "🔵" if skin['rarity'] == 'epic' else "🟣" if skin['rarity'] == 'legendary' else "🟡"
-                price_text = "лише за новорічний івент ❄️" if skin['rarity'] == EVENT_ONLY_RARITY else f"{skin['price']} монет"
+                price_text = skin_price_text(skin)
                 text += f"{skin['icon']} **{skin['display_name']}** - {price_text} {rarity_emoji}\n"
                 text += f"  _{skin['description']}_\n"
                 text += "  " + "\n  ".join(item_info.skin_effect_lines(skin)) + "\n\n"
@@ -12547,12 +12568,12 @@ def item_info_cmd(message):
             skin = next((s for s in skins if s['name'].lower() == query), None)
             item = next((i for i in items if i['item_id'].lower() == query), None)
             if skin:
-                price = "лише за новорічний івент ❄️" if skin['rarity'] == EVENT_ONLY_RARITY else f"{skin['price']} монет"
+                price = skin_price_text(skin)
                 text = f"*{escape_md_legacy(skin['display_name'])}*\n💰 {price}\n\n"
                 text += "🎁 *Що дає (коли одягнений):*\n" + "\n".join(item_info.skin_effect_lines(skin))
                 if has_skin(user_id, chat_id, skin['id']):
                     text += f"\n\n✅ У тебе є цей скін: `/equipskin {skin['name']}`"
-                elif skin['rarity'] != EVENT_ONLY_RARITY:
+                elif skin['rarity'] not in NOT_FOR_COINS:
                     text += f"\n\nКупити: `/buyskin {skin['name']}`"
             elif item:
                 text = f"{escape_md_legacy(item['name'])}\n💰 {item['price']} монет\n\n"
@@ -12599,6 +12620,9 @@ def buy_skin_cmd(message):
 
         if skin.get('rarity') == EVENT_ONLY_RARITY:
             bot.reply_to(message, "🎄 Цей скін не продається: його можна отримати лише за новорічний івент (/events).")
+            return
+        if skin.get('rarity') == STARS_ONLY_RARITY:
+            bot.reply_to(message, "⭐ Цей скін продається лише за зірки Telegram: /stars")
             return
         
         # Перевіряємо чи вже має
@@ -14020,6 +14044,7 @@ try:
         types.BotCommand("quests", "3 квести на сьогодні"),
         types.BotCommand("questclaim", "Забрати нагороду за квест"),
         types.BotCommand("shop", "Магазин"),
+        types.BotCommand("stars", "Донат за зірки: монети, скіни, значки"),
         types.BotCommand("buy", "Купити предмет"),
         types.BotCommand("inventory", "Інвентар"),
         types.BotCommand("use", "Використати предмет (/use energy 10 — 10 енергетиків)"),
@@ -14309,6 +14334,13 @@ def webapp_user_id():
 
 
 
+# ⭐ Донат за Telegram Stars: /stars, /mystars, /badge, /paysupport і розділ у веб-застосунку
+import stars_shop
+stars_shop.setup(bot, flask_app, webapp_user_id, ADMIN_ID,
+                 webapp_url=f"{os.environ.get('RENDER_EXTERNAL_URL', 'https://trashbot-n0nd.onrender.com')}/webapp",
+                 is_admin=is_admin)
+
+
 @flask_app.route('/api/webapp/user', methods=['GET'])
 def api_get_user():
     """Отримати дані користувача"""
@@ -14370,7 +14402,8 @@ def api_get_user():
                 'guild_stats': guild_stats,
                 'boss_stats': boss_stats,
                 'user_guild': user_guild,
-                'children_count': children_count
+                'children_count': children_count,
+                'badge': stars_shop.badge_icon(user_id)
             }
         }), 200
     except Exception as e:
@@ -14554,6 +14587,7 @@ def api_get_chat_leaderboard():
         for h in chat_hryaky:
             equipped_skin = get_user_equipped_skin(h.get('user_id'), h.get('chat_id'))
             h['skin_icon'] = equipped_skin['icon'] if equipped_skin else '🐷'
+            h['badge'] = stars_shop.badge_icon(h.get('user_id'))
         
         logger.info(f"Leaderboard chat result: {len(chat_hryaky)} players")
 
@@ -14571,6 +14605,7 @@ def api_get_global_leaderboard():
         for h in all_hryaky:
             equipped_skin = get_user_equipped_skin(h.get('user_id'), h.get('chat_id'))
             h['skin_icon'] = equipped_skin['icon'] if equipped_skin else '🐷'
+            h['badge'] = stars_shop.badge_icon(h.get('user_id'))
 
         return jsonify({'success': True, 'data': all_hryaky}), 200
     except Exception as e:
@@ -14766,6 +14801,8 @@ def api_buy_skin():
 
         if skin.get('rarity') == EVENT_ONLY_RARITY:
             return jsonify({'success': False, 'message': 'Цей скін можна отримати лише за івент'}), 400
+        if skin.get('rarity') == STARS_ONLY_RARITY:
+            return jsonify({'success': False, 'message': 'Цей скін продається лише за зірки ⭐'}), 400
 
         # Check balance
         currency = get_user_currency(user_id, chat_id)
@@ -16018,6 +16055,12 @@ def start_background_jobs():
 
 
 # Запускаємо бота з retry logic
+# Які оновлення бот отримує від Telegram. pre_checkout_query потрібен для оплати зірками:
+# без явного списку Telegram пам'ятає старий набір і може не слати його.
+ALLOWED_UPDATES = ['message', 'edited_message', 'callback_query', 'inline_query', 'my_chat_member',
+                   'pre_checkout_query']
+
+
 def run_bot_with_retry():
     """Запускає бота з автоматичним перезапуском при помилках"""
     # 🐷 Свинячі гіфки: перевірка джерел і щоденна свиня
@@ -16058,7 +16101,8 @@ def run_bot_with_retry():
                 logger.info("✅ Webhook знято, працюємо через polling")
             except Exception as e:
                 logger.warning(f"⚠️ Не вдалося зняти webhook: {e}")
-            bot.polling(non_stop=True, interval=1, timeout=60, long_polling_timeout=50)
+            bot.polling(non_stop=True, interval=1, timeout=60, long_polling_timeout=50,
+                        allowed_updates=ALLOWED_UPDATES)
             logger.warning("⚠️ Polling зупинився, перезапускаємо")
         except Exception as e:
             logger.error(f"❌ Помилка бота: {e}", exc_info=e)

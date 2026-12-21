@@ -1315,3 +1315,282 @@ body {
 .today-bar-fill { height: 100%; background: var(--success-gradient, #4caf50); border-radius: 4px; }
 .tabs { overflow-x: auto; }
 .tab-btn { padding: 12px 4px; white-space: nowrap; min-width: 0; }
+
+
+/* ============================================
+   ✨ Оновлений вигляд (грудень 2026)
+   ============================================ */
+:root {
+    --stars-gradient: linear-gradient(135deg, #f7b733 0%, #fc4a1a 100%);
+    --gold: #ffcf4a;
+}
+
+/* Вкладки: прокручуються пальцем, активна завжди видна */
+.tabs {
+    top: 8px;
+    margin: 0 12px 14px;
+    padding: 5px;
+    gap: 4px;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tab-btn {
+    flex: 0 0 auto;
+    padding: 11px 14px;
+    font-size: 13px;
+    scroll-snap-align: center;
+}
+.tab-btn.active { transform: none; }
+.tab-btn.tab-stars:not(.active) { color: var(--gold); }
+.tab-btn.tab-stars.active::before { background: var(--stars-gradient); }
+.tab-btn.tab-stars.active { box-shadow: 0 4px 15px rgba(252, 74, 26, 0.35); }
+
+/* Шапка: значок біля імені і смужка досвіду */
+.header::before { animation-duration: 9s; }
+.user-badge {
+    display: none;
+    font-size: 15px;
+    margin-left: 2px;
+    filter: drop-shadow(0 1px 4px rgba(0,0,0,0.35));
+}
+.xp-bar {
+    height: 5px;
+    border-radius: 3px;
+    background: rgba(255,255,255,0.18);
+    overflow: hidden;
+}
+.xp-bar-fill {
+    height: 100%;
+    width: 0;
+    border-radius: 3px;
+    background: linear-gradient(90deg, #ffe259, #ffa751);
+    transition: width 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Кнопки відгукуються на натискання */
+.btn, .action-btn, .chip, .badge-pill, .qty-chip {
+    transition: transform 0.12s ease, opacity 0.2s, box-shadow 0.2s;
+}
+.btn:active:not(:disabled), .action-btn:active, .chip:active, .badge-pill:active:not(:disabled) {
+    transform: scale(0.96);
+}
+.btn:disabled { opacity: 0.55; cursor: default; }
+.btn-stars {
+    background: var(--stars-gradient);
+    color: #fff;
+    border: none;
+    font-weight: 700;
+    box-shadow: 0 6px 20px rgba(252, 74, 26, 0.3);
+}
+
+.content h3 {
+    font-size: 15px;
+    font-weight: 700;
+    margin: 18px 2px 10px;
+    letter-spacing: -0.2px;
+}
+
+/* Сповіщення */
+.toasts {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+    z-index: 1100;
+    padding: 0 16px;
+}
+.toast {
+    max-width: 460px;
+    width: fit-content;
+    padding: 11px 16px;
+    border-radius: 14px;
+    background: rgba(30, 30, 52, 0.97);
+    border: 1px solid rgba(255,255,255,0.12);
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.35;
+    text-align: center;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+    opacity: 0;
+    transform: translateY(12px);
+    transition: opacity 0.25s, transform 0.25s;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+.toast-success { border-color: rgba(56, 239, 125, 0.45); }
+.toast-error { border-color: rgba(245, 87, 108, 0.6); }
+
+/* Топ: значок і нік окремим рядком */
+.lb-badge { margin-left: 2px; }
+.lb-user {
+    display: block;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--tg-theme-hint-color);
+}
+
+.empty-state, .hint-line {
+    color: var(--tg-theme-hint-color);
+    font-size: 13px;
+    text-align: center;
+    padding: 14px 8px;
+}
+.hint-line { padding: 8px 4px 0; text-align: left; font-size: 12px; }
+
+/* Заглушки, поки дані вантажаться */
+.skeleton-card {
+    height: 140px;
+    border-radius: 18px;
+    background: linear-gradient(90deg, rgba(255,255,255,0.04) 25%, rgba(255,255,255,0.09) 50%, rgba(255,255,255,0.04) 75%);
+    background-size: 200% 100%;
+    animation: skeleton 1.3s infinite linear;
+}
+@keyframes skeleton {
+    from { background-position: 200% 0; }
+    to { background-position: -200% 0; }
+}
+
+/* ⭐ Донат */
+.stars-hero {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 12px 14px;
+    align-items: center;
+    padding: 18px;
+    border-radius: var(--border-radius);
+    background: var(--stars-gradient);
+    box-shadow: 0 10px 36px rgba(252, 74, 26, 0.3);
+    overflow: hidden;
+}
+.stars-hero::after {
+    content: '';
+    position: absolute;
+    inset: -40% -20% auto auto;
+    width: 180px;
+    height: 180px;
+    background: radial-gradient(circle, rgba(255,255,255,0.35), transparent 65%);
+    pointer-events: none;
+}
+.stars-hero-icon {
+    font-size: 40px;
+    filter: drop-shadow(0 4px 10px rgba(0,0,0,0.25));
+}
+.stars-hero-title { font-weight: 800; font-size: 17px; }
+.stars-hero-sub { font-size: 12.5px; line-height: 1.4; opacity: 0.92; margin-top: 3px; }
+.stars-total {
+    grid-column: 1 / -1;
+    background: rgba(0,0,0,0.18);
+    border-radius: 12px;
+    padding: 8px 12px;
+    font-weight: 800;
+    font-size: 18px;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+}
+.stars-total small { font-size: 12px; font-weight: 600; opacity: 0.85; }
+
+.badge-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.badge-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.12);
+    background: rgba(255,255,255,0.06);
+    color: var(--tg-theme-text-color);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.badge-pill.locked { opacity: 0.45; cursor: default; }
+.badge-pill.shown {
+    border-color: var(--gold);
+    background: rgba(255, 207, 74, 0.14);
+    box-shadow: 0 0 0 2px rgba(255, 207, 74, 0.18);
+}
+.badge-icon { font-size: 16px; }
+.badge-state { font-size: 12px; }
+
+.chips {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    margin: 18px -16px 12px;
+    padding: 2px 16px;
+    scrollbar-width: none;
+}
+.chips::-webkit-scrollbar { display: none; }
+.chip {
+    flex: 0 0 auto;
+    padding: 9px 14px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.12);
+    background: var(--card-bg);
+    color: var(--tg-theme-text-color);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.chip.active {
+    background: var(--stars-gradient);
+    border-color: transparent;
+    color: #fff;
+}
+
+.stars-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 12px;
+}
+.star-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 14px;
+    border-radius: 18px;
+    background: var(--card-bg);
+    border: 1px solid rgba(255, 207, 74, 0.18);
+    box-shadow: var(--shadow);
+}
+.star-card.owned { border-color: rgba(56, 239, 125, 0.35); }
+.star-card-title { font-weight: 700; font-size: 15px; line-height: 1.3; }
+.star-card-desc { font-size: 12px; color: var(--tg-theme-hint-color); line-height: 1.35; }
+.star-card .effects { flex: 1; }
+.star-card .btn { width: 100%; margin-top: 6px; }
+
+.tip-row { display: flex; gap: 10px; align-items: stretch; }
+.tip-row .qty-input { flex: 1; min-width: 0; }
+.tip-row .btn { flex: 0 0 auto; padding-left: 18px; padding-right: 18px; }
+
+.stars-history { display: flex; flex-direction: column; gap: 6px; }
+.stars-history-item {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 13px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(255,255,255,0.04);
+}
+.stars-history-item .refunded { color: var(--tg-theme-hint-color); text-decoration: line-through; }
+
+/* Менше руху для тих, кому він заважає */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
+}
+
+.star-card .btn { padding: 12px 10px; }
