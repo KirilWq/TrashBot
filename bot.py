@@ -638,9 +638,67 @@ def quest_all_bonus(user_id, chat_id):
     return None
 
 
+# 🎯 Тижнева мета: ціль -> (подія квесту, скільки треба, назва, (предмет, кількість, підпис))
+WEEK_GOALS = {
+    'feed': ('feed_1', 10, "🍽 Нагодувати хряка 10 разів", ('energy', 2, "⚡ енергетики ×2")),
+    'duel': ('win_2_duels', 3, "⚔️ Виграти 3 дуелі", ('lucky_charm', 1, "🍀 підкова ×1")),
+    'boss': ('boss_hit', 5, "🐲 Вдарити боса 5 разів", ('trainer', 1, "💪 тренажер ×1")),
+}
+WEEK_ALL_REWARD = "🛡️ щит ×1 і вітаміни ×5"
+
+
+def week_event(user_id, chat_id, quest_id, inc=1):
+    """Подія для тижневої мети. Повертає рядки про виконану ціль (і бонус за всі три)."""
+    lines = []
+    try:
+        for goal, (qid, target, title, (item, qty, label)) in WEEK_GOALS.items():
+            if qid != quest_id:
+                continue
+            if _db.week_add(user_id, chat_id, goal, inc, target):
+                add_to_inventory(user_id, chat_id, item, qty)
+                lines.append(f"🎯 Ціль тижня виконана: {title}! Нагорода: {label}")
+                if _db.week_mark_all(user_id, chat_id, WEEK_GOALS.keys()):
+                    add_to_inventory(user_id, chat_id, 'shield', 1)
+                    add_to_inventory(user_id, chat_id, 'vitamins', 5)
+                    lines.append(f"🏆 Усі цілі тижня виконані! Бонус: {WEEK_ALL_REWARD}")
+    except Exception as e:
+        logger.error(f"❌ week_event {quest_id}: {e}")
+    return lines
+
+
+def week_text(user_id, chat_id):
+    prog = _db.week_progress(user_id, chat_id)
+    lines = ["🎯 **Тижнева мета**", ""]
+    for goal, (_qid, target, title, (_i, _q, label)) in WEEK_GOALS.items():
+        p, done = prog.get(goal, (0, False))
+        mark = "✅" if done else "⬜"
+        lines.append(f"{mark} {title}: {min(p, target)}/{target}. Нагорода: {label}")
+    all_done = prog.get('all', (0, False))[1]
+    lines += ["", f"{'✅' if all_done else '🏆'} За всі три: {WEEK_ALL_REWARD}", "",
+              "Нові цілі щопонеділка. Прогрес у кожному чаті свій."]
+    return "\n".join(lines)
+
+
+@bot.message_handler(commands=['week'])
+def week_cmd(message):
+    try:
+        if not get_hryak(message.from_user.id, message.chat.id):
+            bot.reply_to(message, "❌ Спочатку отримай хряка!")
+            return
+        bot.reply_to(message, week_text(message.from_user.id, message.chat.id), parse_mode="Markdown")
+    except Exception as e:
+        logger.error(f"❌ /week: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося показати тижневу мету.")
+
+
 def quest_event(user_id, chat_id, quest_id, inc=1):
     """Подія для квесту. Якщо квест сьогодні в чаті і щойно виконаний — нагорода приходить одразу.
     Повертає список рядків для повідомлення (порожній, якщо нічого не сталося)."""
+    week_lines = week_event(user_id, chat_id, quest_id, inc)
+    return week_lines + _quest_event_daily(user_id, chat_id, quest_id, inc)
+
+
+def _quest_event_daily(user_id, chat_id, quest_id, inc=1):
     try:
         today_ids = todays_quests(chat_id)
         if quest_id not in today_ids:
@@ -4082,36 +4140,6 @@ GAY_REASONS = [
     "бо він ходить в спортзал",
 ]
 
-# Команда /bomba
-BOMBA_PHRASES = [
-    "🚨 БУМ! 🚨 Твій мозьк щойно вибухнув від цієї інформації!",
-    "💥 БАБАХ! 💥 Ти це серйозно запитав?",
-    "🧨 БОМБА! 🧨 Я зараз вибухну від сміху!",
-    "💣 КАБУМ! 💣 Твоє питання — це просто щось!",
-    "🔥 ВИБУХ! 🔥 Я зараз розірвуся від емоцій!",
-    "💢 ГРИБ! 💢 Це було занадто сильно!",
-]
-
-# Команда /crazy
-CRAZY_FACTS = [
-    "ти коли-небудь думав що ти якось живеш?",
-    "ти знаєш що ти дихаєш прямо зараз?",
-    "ти усвідомлюєш що ти існуєш?",
-    "ти коли-небудь бачив себе ззаду?",
-    "ти знаєш що ти моргаєш кожні 5 секунд?",
-    "ти розумієш що ти читаєш це зараз?",
-    "ти знаєш що ти вже прочитав це?",
-]
-
-# Команда /shower
-SHOWER_THOUGHTS = [
-    "а що як ти насправді ніхто?",
-    "а що як всі твої друзі це боти?",
-    "а що як ти живеш в симуляції?",
-    "а що як ти вже помер?",
-    "а що як ти ніколи не існував?",
-    "а що як це все сон?",
-]
 
 # Команда /kickme
 KICKME_PHRASES = [
@@ -4870,6 +4898,7 @@ HELP_SECTIONS = [
         ('compliment', "Комплімент"), ('excuse', "Відмазка дня"),
         ('8ball', "Магічна куля"), ('horoscope', "Гороскоп на день"),
         ('today', "Герой і лох дня"), ('titles', "Титули чату за весь час"),
+        ('hallofshame', "Хто найчастіше в /top"), ('week', "Тижнева мета з нагородами"),
     ]),
     ('chat', "📊 Чат і адміни", [
         ('top', "Рейтинг чату"), ('stats', "Статистика чату"),
@@ -5486,8 +5515,56 @@ def slap(message):
     bot.reply_to(message, f"👋 {who}, {pick_fresh(message.chat.id, 'slap', SLAP_PHRASES)}")
 
 
+# Теми для /fact <тема>: перша тема, чиє слово є у факті (свині перш за все)
+FACT_TOPIC_WORDS = [
+    ('свині', ('Свин', 'свин')),
+    ('Україна', ('Україн', 'Київ', 'Києв', 'Мрія', 'Щедрик', 'борщ', 'українськ')),
+    ('техніка', ("комп'ютер", 'SMS', 'домен', 'Python', 'YouTube', 'QWERTY', 'WWW', 'iPhone', 'робот', 'біткоїн')),
+    ('тварини', ('осьминог', 'Восьминог', 'Акул', 'Коал', 'Фламінго', 'Слон', 'Калан', 'Мурах', 'кальмар',
+                 'жираф', 'Колібрі', 'пінгвін', 'Вомбат', 'Риби', 'морських зір', 'Медуз', 'Тихоход', 'Ворон',
+                 'Сови', 'Коти', 'собак', 'кит', 'Кенгуру', 'Гриби')),
+    ('історія', ('Клеопатр', 'Оксфорд', 'Наполеон', 'Вікінг', 'війна', 'Статуя', 'паперові гроші', 'ялинку', 'Ялинку')),
+    ('космос', ('Венер', 'Сатурн', 'Сонц', 'Сонячн', 'Місяц', 'Нептун', 'Плутон', 'Чумацьк', 'Всесвіт', 'Земля не')),
+    ('їжа', ('Мед ', 'банан', 'Кавов', 'Арахіс', 'Помідор', 'Картопл', 'Морква', 'Шоколад')),
+    ('людина', ('Мозок', 'кісток', 'Нігті', 'Вени', 'ДНК людини')),
+]
+FACT_TOPIC_ALIASES = {
+    'свині': 'свині', 'свиня': 'свині', 'pigs': 'свині', 'pig': 'свині', 'свиньи': 'свині',
+    'тварини': 'тварини', 'animals': 'тварини', 'животные': 'тварини',
+    'космос': 'космос', 'space': 'космос',
+    'історія': 'історія', 'history': 'історія', 'история': 'історія',
+    'техніка': 'техніка', 'tech': 'техніка', 'техника': 'техніка',
+    'україна': 'Україна', 'ukraine': 'Україна', 'украина': 'Україна',
+    'їжа': 'їжа', 'food': 'їжа', 'еда': 'їжа',
+    'людина': 'людина', 'human': 'людина', 'человек': 'людина', 'тіло': 'людина',
+}
+
+
+def _fact_topic(text):
+    for topic, words in FACT_TOPIC_WORDS:
+        if any(w in text for w in words):
+            return topic
+    return None
+
+
+FACTS_BY_TOPIC = {}
+for _f in FACTS:
+    _t = _fact_topic(_f)
+    if _t:
+        FACTS_BY_TOPIC.setdefault(_t, []).append(_f)
+
+
 @bot.message_handler(commands=['fact'])
 def fact(message):
+    parts = (message.text or '').split(maxsplit=1)
+    if len(parts) > 1 and parts[1].strip():
+        topic = FACT_TOPIC_ALIASES.get(parts[1].strip().lower())
+        if not topic or topic not in FACTS_BY_TOPIC:
+            names = ", ".join(t for t, _w in FACT_TOPIC_WORDS if t in FACTS_BY_TOPIC)
+            bot.reply_to(message, f"📚 Теми фактів: {names}\nНапиши, наприклад: /fact свині")
+            return
+        bot.reply_to(message, f"📌 {pick_fresh(message.chat.id, 'fact_' + topic, FACTS_BY_TOPIC[topic])}")
+        return
     bot.reply_to(message, f"📌 {pick_fresh(message.chat.id, 'fact', FACTS)}")
 
 
@@ -5522,6 +5599,24 @@ def top(message):
         text += f"{emojis[i]} {user}\n"
     
     bot.reply_to(message, text, parse_mode="Markdown")
+    try:
+        _db.top_save(message.chat.id, category, top3)
+    except Exception as e:
+        logger.warning(f"⚠️ top_save: {e}")
+
+
+@bot.message_handler(commands=['hallofshame'])
+def hall_of_shame(message):
+    try:
+        rows = _db.top_hall(message.chat.id)
+        if not rows:
+            bot.reply_to(message, "🏆 Ще ніхто не потрапляв у /top.")
+            return
+        lines = [f"{no_translate(escape_markdown(n))}: 🥇 {g} разів першим, у трійці {c}" for n, g, c in rows]
+        bot.reply_to(message, "🏆 **Зала ганьби**\n\n" + "\n".join(lines), parse_mode="Markdown")
+    except Exception as e:
+        logger.error(f"❌ /hallofshame: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося показати.")
 
 
 @bot.message_handler(commands=['compliment'])
@@ -15076,6 +15171,39 @@ def admin_add_item(message):
     except Exception as e:
         logger.error(f"❌ Помилка /admin_additem: {e}", exc_info=True)
         bot.reply_to(message, f"❌ Помилка: {e}")
+
+
+
+@bot.message_handler(commands=['economy'])
+def economy_cmd(message):
+    """Звіт для адміна бота: звідки монети приходять і куди йдуть."""
+    try:
+        if not is_admin(message.from_user.id):
+            bot.reply_to(message, "❌ Лише для адміна бота.")
+            return
+        day_rows, week_rows, (held, wallets) = _db.coin_flow_report(7)
+        if not week_rows:
+            bot.reply_to(message, "📊 Ще немає даних: облік почався з цього оновлення.")
+            return
+
+        def block(rows):
+            out, ti, ts = [], 0, 0
+            for src_name, issued, spent, n in rows[:12]:
+                issued, spent = int(issued or 0), int(spent or 0)
+                ti += issued
+                ts += spent
+                out.append(f"{no_translate(src_name)}: +{issued} / -{spent} ({n})")
+            return out, ti, ts
+
+        d_lines, d_in, d_out = block(day_rows)
+        w_lines, w_in, w_out = block(week_rows)
+        text = (f"📊 Економіка за сьогодні: видано {d_in}, витрачено {d_out}\n" + "\n".join(d_lines) +
+                f"\n\n📅 За 7 днів: видано {w_in}, витрачено {w_out}\n" + "\n".join(w_lines) +
+                f"\n\n💰 Монет у гравців зараз: {held} ({wallets})")
+        bot.reply_to(message, text)
+    except Exception as e:
+        logger.error(f"❌ /economy: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося зібрати звіт.")
 
 
 @bot.message_handler(commands=['admin_stats'])

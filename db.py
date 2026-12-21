@@ -1577,6 +1577,9 @@ def add_coins(user_id, chat_id, amount, apply_skin_bonus=True):
         ON CONFLICT (user_id, chat_id) DO UPDATE SET
             coins = GREATEST(0, user_currencies.coins + %s)
     ''', (user_id, chat_id, final_amount, final_amount))
+    if final_amount:
+        _coin_flow(_caller_name(), final_amount if final_amount > 0 else 0,
+                   -final_amount if final_amount < 0 else 0)
     return final_amount
 
 def add_xp(user_id, chat_id, amount, apply_skin_bonus=True):
@@ -7943,6 +7946,8 @@ def spend_coins(user_id, chat_id, amount):
         ''', (amount, user_id, chat_id, amount))
         row = cursor.fetchone()
         conn.commit()
+        if row:
+            _coin_flow(_caller_name(), 0, amount)
         return int(row[0]) if row else None
     except Exception as e:
         logger.error(f"❌ Помилка spend_coins: {e}")
@@ -8834,3 +8839,135 @@ def title_counts(chat_id, limit=10):
         return []
     finally:
         conn.close()
+
+
+
+# ---------- 📊 Економіка: звідки приходять і куди йдуть монети (/economy) ----------
+
+_extra_ready = set()
+
+
+def _ensure(name, ddl):
+    if name in _extra_ready:
+        return
+    _q(ddl)
+    _extra_ready.add(name)
+
+
+def _caller_name():
+    import sys
+    try:
+        return sys._getframe(2).f_code.co_name
+    except Exception:
+        return '?'
+
+
+def _coin_flow(source, issued, spent):
+    """Додає до денного підсумку: скільки монет видано і витрачено з цього місця коду."""
+    try:
+        _ensure('coin_flow', '''CREATE TABLE IF NOT EXISTS coin_flow (
+            day TEXT NOT NULL, source TEXT NOT NULL, issued BIGINT DEFAULT 0, spent BIGINT DEFAULT 0,
+            n INTEGER DEFAULT 0, PRIMARY KEY (day, source))''')
+        _q('''INSERT INTO coin_flow (day, source, issued, spent, n) VALUES (%s, %s, %s, %s, 1)
+              ON CONFLICT (day, source) DO UPDATE SET issued = coin_flow.issued + EXCLUDED.issued,
+                  spent = coin_flow.spent + EXCLUDED.spent, n = coin_flow.n + 1''',
+           (_kyiv_day(), str(source)[:60], int(issued), int(spent)))
+    except Exception as e:
+        logger.warning(f"⚠️ coin_flow: {e}")
+
+
+def coin_flow_report(days=7):
+    """(за сьогодні [(source, issued, spent, n)], за days днів [...], (видано, витрачено) всього, монет у гравців)."""
+    _ensure('coin_flow', '''CREATE TABLE IF NOT EXISTS coin_flow (
+        day TEXT NOT NULL, source TEXT NOT NULL, issued BIGINT DEFAULT 0, spent BIGINT DEFAULT 0,
+        n INTEGER DEFAULT 0, PRIMARY KEY (day, source))''')
+    today = _kyiv_day()
+    since = _kyiv_day(days - 1)
+    q = '''SELECT source, sum(issued), sum(spent), sum(n) FROM coin_flow WHERE day >= %s AND day <= %s
+             GROUP BY source ORDER BY sum(issued) + sum(spent) DESC'''
+    day_rows = _q(q, (today, today), fetch='all') or []
+    week_rows = _q(q, (since, today), fetch='all') or []
+    held = _q('SELECT coalesce(sum(coins), 0), count(*) FROM user_currencies', fetch='one') or (0, 0)
+    return day_rows, week_rows, (int(held[0]), int(held[1]))
+
+
+# ---------- 🎯 Тижнева мета (/week) ----------
+
+def _week_key():
+    from datetime import datetime, timedelta
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo('Europe/Kiev'))
+    except Exception:
+        now = datetime.utcnow() + timedelta(hours=2)
+    y, w, _ = now.isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def _ensure_week():
+    _ensure('weekly_goals', '''CREATE TABLE IF NOT EXISTS weekly_goals (
+        user_id BIGINT NOT NULL, chat_id BIGINT NOT NULL, week TEXT NOT NULL, goal TEXT NOT NULL,
+        progress INTEGER DEFAULT 0, done BOOLEAN DEFAULT FALSE,
+        PRIMARY KEY (user_id, chat_id, week, goal))''')
+
+
+def week_add(user_id, chat_id, goal, inc, target):
+    """+inc до цілі тижня. Повертає True рівно один раз, коли ціль щойно виконана."""
+    _ensure_week()
+    week = _week_key()
+    row = _q('''INSERT INTO weekly_goals (user_id, chat_id, week, goal, progress) VALUES (%s, %s, %s, %s, %s)
+                 ON CONFLICT (user_id, chat_id, week, goal) DO UPDATE SET progress = weekly_goals.progress + EXCLUDED.progress
+                 RETURNING progress, done''', (user_id, chat_id, week, goal, int(inc)), fetch='one')
+    if not row or row[1] or row[0] < target:
+        return False
+    flipped = _q('''UPDATE weekly_goals SET done = TRUE
+                     WHERE user_id = %s AND chat_id = %s AND week = %s AND goal = %s AND NOT done''',
+                 (user_id, chat_id, week, goal), fetch='rowcount')
+    return bool(flipped)
+
+
+def week_mark_all(user_id, chat_id, goals):
+    """Якщо всі goals виконані і бонус «усі» ще не видано — позначає його. True рівно один раз."""
+    _ensure_week()
+    week = _week_key()
+    row = _q('''SELECT count(*) FROM weekly_goals WHERE user_id = %s AND chat_id = %s AND week = %s
+                 AND goal = ANY(%s) AND done''', (user_id, chat_id, week, list(goals)), fetch='one')
+    if not row or row[0] < len(goals):
+        return False
+    ins = _q('''INSERT INTO weekly_goals (user_id, chat_id, week, goal, progress, done)
+                 VALUES (%s, %s, %s, 'all', 1, TRUE) ON CONFLICT DO NOTHING''',
+             (user_id, chat_id, week, ), fetch='rowcount')
+    return bool(ins)
+
+
+def week_progress(user_id, chat_id):
+    """{goal: (progress, done)} за цей тиждень."""
+    _ensure_week()
+    rows = _q('''SELECT goal, progress, done FROM weekly_goals WHERE user_id = %s AND chat_id = %s AND week = %s''',
+              (user_id, chat_id, _week_key()), fetch='all') or []
+    return {g: (int(p), bool(d)) for g, p, d in rows}
+
+
+# ---------- 🏆 Історія /top (/hallofshame) ----------
+
+def top_save(chat_id, category, names):
+    _ensure('top_history', '''CREATE TABLE IF NOT EXISTS top_history (
+        id BIGSERIAL PRIMARY KEY, chat_id BIGINT NOT NULL, at BIGINT NOT NULL, category TEXT,
+        first TEXT, second TEXT, third TEXT)''')
+    names = list(names) + [None, None, None]
+    _q('''INSERT INTO top_history (chat_id, at, category, first, second, third)
+          VALUES (%s, %s, %s, %s, %s, %s)''', (chat_id, int(time.time()), category, names[0], names[1], names[2]))
+
+
+def top_hall(chat_id, limit=10):
+    """[(ім'я, разів першим, разів у трійці)]."""
+    _ensure('top_history', '''CREATE TABLE IF NOT EXISTS top_history (
+        id BIGSERIAL PRIMARY KEY, chat_id BIGINT NOT NULL, at BIGINT NOT NULL, category TEXT,
+        first TEXT, second TEXT, third TEXT)''')
+    rows = _q('''SELECT name, sum(gold), count(*) FROM (
+                     SELECT first AS name, 1 AS gold FROM top_history WHERE chat_id = %s
+                     UNION ALL SELECT second, 0 FROM top_history WHERE chat_id = %s
+                     UNION ALL SELECT third, 0 FROM top_history WHERE chat_id = %s) t
+                  WHERE name IS NOT NULL GROUP BY name ORDER BY sum(gold) DESC, count(*) DESC LIMIT %s''',
+              (chat_id, chat_id, chat_id, limit), fetch='all') or []
+    return [(r[0], int(r[1]), int(r[2])) for r in rows]
