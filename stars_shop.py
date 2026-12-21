@@ -65,9 +65,12 @@ def _add(pid, cat, stars, title, desc, **give):
     PRODUCTS[pid] = dict(id=pid, cat=cat, stars=stars, title=title, desc=desc, **give)
 
 
-_add('coins_1k', 'coins', 25, '💰 1 000 монет', 'Монети в цей чат', coins=1000)
-_add('coins_5k', 'coins', 100, '💰 5 000 монет', 'Монети в цей чат (+25% вигоди)', coins=5000)
-_add('coins_15k', 'coins', 250, '💰 15 000 монет', 'Монети в цей чат (+50% вигоди)', coins=15000)
+# Пачки монет ростуть з рівнем гравця в чаті: новачку й досвідченому однаково відчутно.
+# coins — скільки дає пачка на 1 рівні, далі +COIN_LEVEL_STEP за кожен рівень.
+COIN_LEVEL_STEP = 0.05
+_add('coins_1k', 'coins', 25, '💰 Мала пачка монет', 'Монети в цей чат, більше з кожним рівнем', coins=1000)
+_add('coins_5k', 'coins', 100, '💰 Пачка монет', 'Монети в цей чат, більше з кожним рівнем (+25% вигоди)', coins=5000)
+_add('coins_15k', 'coins', 250, '💰 Велика пачка монет', 'Монети в цей чат, більше з кожним рівнем (+50% вигоди)', coins=15000)
 _add('pack_energy', 'items', 15, '⚡ Енергетик ×10', '10 енергетиків: кожен знімає кулдаун /feed',
      items=(('energy', 10),))
 _add('pack_vitamins', 'items', 15, '🍎 Вітаміни ×10', '10 вітамінів: кожен дає +5 кг',
@@ -137,6 +140,7 @@ def ensure_tables():
                 )
             ''')
             cur.execute('CREATE INDEX IF NOT EXISTS star_orders_user ON star_orders (user_id, status)')
+            cur.execute('ALTER TABLE star_orders ADD COLUMN IF NOT EXISTS coins INTEGER')
             cur.execute('''
                 CREATE TABLE IF NOT EXISTS user_badges (
                     user_id BIGINT, badge_id TEXT, obtained_at BIGINT,
@@ -173,11 +177,12 @@ def _q(sql, args=(), fetch=None):
 
 
 def get_order(order_id):
-    row = _q('SELECT id, user_id, chat_id, product_id, stars, status, charge_id, delivered, created_at, paid_at '
+    row = _q('SELECT id, user_id, chat_id, product_id, stars, status, charge_id, delivered, created_at, paid_at, coins '
              'FROM star_orders WHERE id = %s', (int(order_id),), 'one')
     if not row:
         return None
-    keys = ('id', 'user_id', 'chat_id', 'product_id', 'stars', 'status', 'charge_id', 'delivered', 'created_at', 'paid_at')
+    keys = ('id', 'user_id', 'chat_id', 'product_id', 'stars', 'status', 'charge_id', 'delivered', 'created_at', 'paid_at',
+            'coins')
     return dict(zip(keys, row))
 
 
@@ -241,19 +246,43 @@ def total_stars(user_id):
 
 
 def user_orders(user_id, limit=10):
-    rows = _q('''SELECT id, product_id, stars, status, paid_at, chat_id FROM star_orders
+    rows = _q('''SELECT id, product_id, stars, status, paid_at, chat_id, coins FROM star_orders
                  WHERE user_id = %s AND status IN ('paid', 'refunded') ORDER BY id DESC LIMIT %s''',
               (int(user_id), int(limit)), 'all') or []
-    return [dict(id=r[0], product_id=r[1], stars=r[2], status=r[3], paid_at=r[4], chat_id=r[5]) for r in rows]
+    return [dict(id=r[0], product_id=r[1], stars=r[2], status=r[3], paid_at=r[4], chat_id=r[5], coins=r[6]) for r in rows]
 
 
 # ---------------------------------------------------------------- товари
-def product_title(pid, stars=None):
+def _fmt_num(n):
+    return f"{int(n):,}".replace(',', ' ')
+
+
+def player_level(user_id, chat_id):
+    cur = _db.get_user_currency(user_id, chat_id) or {}
+    try:
+        return max(1, int(cur.get('level') or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+def coins_for(product, level):
+    """Скільки монет дає пачка гравцю цього рівня (кругло, до 50)."""
+    raw = product['coins'] * (1 + COIN_LEVEL_STEP * (max(1, int(level)) - 1))
+    return int(round(raw / 50.0) * 50)
+
+
+def coins_title(amount):
+    return f"💰 {_fmt_num(amount)} монет"
+
+
+def product_title(pid, stars=None, coins=None):
     p = PRODUCTS.get(pid)
     if not p:
         return pid
     if pid == 'tip' and stars:
         return f"💖 Підтримка {stars} ⭐"
+    if p.get('coins') and coins:
+        return coins_title(coins)
     return p['title']
 
 
@@ -267,10 +296,14 @@ def owned(product, user_id, chat_id):
     return False
 
 
-def product_effects(product):
-    """Рядки «що дає» для веб-застосунку та меню."""
+def product_effects(product, level=1):
+    """Рядки «що дає» для веб-застосунку та меню (пачки монет — для рівня гравця)."""
     if product.get('coins'):
-        return [f"💰 +{product['coins']:,} монет".replace(',', ' ')]
+        amount = coins_for(product, level)
+        lines = [f"💰 +{_fmt_num(amount)} монет"]
+        lines.append(f"📈 Твій рівень: {level}")
+        lines.append("+5% монет за кожен рівень")
+        return lines
     if product.get('items'):
         names = {i['item_id']: i['name'] for i in _db.get_shop_items()}
         return [f"{names.get(item, item)} ×{qty}" for item, qty in product['items']]
@@ -299,16 +332,18 @@ def create_order(user_id, chat_id, pid, source='bot', stars=None):
         stars = p['stars']
     if owned(p, user_id, chat_id):
         return None, "✅ У тебе вже є цей товар"
-    row = _q('''INSERT INTO star_orders (user_id, chat_id, product_id, stars, source, created_at)
-                VALUES (%s, %s, %s, %s, %s, %s) RETURNING id''',
-             (int(user_id), int(chat_id), pid, stars, source, int(time.time())), 'one')
+    # Сума монет фіксується в замовленні: що побачив у рахунку, те й отримаєш
+    coins = coins_for(p, player_level(user_id, chat_id)) if p.get('coins') else None
+    row = _q('''INSERT INTO star_orders (user_id, chat_id, product_id, stars, source, created_at, coins)
+                VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id''',
+             (int(user_id), int(chat_id), pid, stars, source, int(time.time()), coins), 'one')
     if not row:
         return None, "❌ Не вдалося створити замовлення, спробуй ще раз"
     return int(row[0]), None
 
 
 def _invoice_texts(order, lang):
-    title = product_title(order['product_id'], order['stars'])
+    title = product_title(order['product_id'], order['stars'], order.get('coins'))
     desc = PRODUCTS[order['product_id']]['desc'] + ". Замовлення №" + str(order['id'])
     title = i18n.translate(title, lang)[:32]
     desc = i18n.translate(desc, lang)[:255]
@@ -388,8 +423,9 @@ def deliver(order):
     uid, cid = int(order['user_id']), int(order['chat_id'])
     got = []
     if p.get('coins'):
-        _db.add_coins(uid, cid, p['coins'], apply_skin_bonus=False)
-        got.append(f"💰 +{p['coins']:,} монет".replace(',', ' '))
+        amount = int(order.get('coins') or p['coins'])
+        _db.add_coins(uid, cid, amount, apply_skin_bonus=False)
+        got.append(f"💰 +{_fmt_num(amount)} монет")
     if p.get('items'):
         names = {i['item_id']: i['name'] for i in _db.get_shop_items()}
         for item, qty in p['items']:
@@ -419,7 +455,7 @@ def revoke(order):
     uid, cid = int(order['user_id']), int(order['chat_id'])
     if p.get('coins'):
         _q('UPDATE user_currencies SET coins = GREATEST(0, coins - %s) WHERE user_id = %s AND chat_id = %s',
-           (p['coins'], uid, cid))
+           (int(order.get('coins') or p['coins']), uid, cid))
     for item, qty in p.get('items') or ():
         row = _q('SELECT quantity FROM user_inventory WHERE user_id = %s AND chat_id = %s AND item_id = %s',
                  (uid, cid, item), 'one')
@@ -452,7 +488,7 @@ def refund(order_id):
         revoke(order)
     try:
         _bot.send_message(int(order['user_id']),
-                          f"↩️ Тобі повернули {order['stars']} ⭐ за «{html.escape(product_title(order['product_id'], order['stars']))}». Товар забрано.",
+                          f"↩️ Тобі повернули {order['stars']} ⭐ за «{html.escape(product_title(order['product_id'], order['stars'], order.get('coins')))}». Товар забрано.",
                           parse_mode='HTML')
     except Exception:
         pass
@@ -503,15 +539,17 @@ def category_view(cat, user_id, chat_id):
     label = dict(CATEGORIES).get(cat, '⭐')
     lines = [f"{label}\n"]
     m = types.InlineKeyboardMarkup(row_width=1)
+    level = player_level(user_id, chat_id) if cat == 'coins' else 1
     for p in PRODUCTS.values():
         if p['cat'] != cat or p['id'] == 'tip':
             continue
         have = owned(p, user_id, chat_id)
         lines.append(f"<b>{html.escape(p['title'])}</b> — {_fmt_stars(p['stars'])}" + (" ✅" if have else ""))
-        for e in product_effects(p):
+        for e in product_effects(p, level):
             lines.append(f"   {html.escape(e)}")
         if not have:
-            m.add(types.InlineKeyboardButton(f"{p['title']} · {_fmt_stars(p['stars'])}",
+            label = coins_title(coins_for(p, level)) if p.get('coins') else p['title']
+            m.add(types.InlineKeyboardButton(f"{label} · {_fmt_stars(p['stars'])}",
                                              callback_data=f"st:buy:{p['id']}"))
     if cat == 'tips':
         lines.append("\nСвоя сума: <code>/donate 77</code>")
@@ -551,7 +589,7 @@ def my_view(user_id):
         for o in orders:
             when = time.strftime('%d.%m.%Y', time.localtime(o['paid_at'] or 0))
             st = " (повернено)" if o['status'] == 'refunded' else ""
-            lines.append(f"№{o['id']} · {when} · {html.escape(product_title(o['product_id'], o['stars']))} · {o['stars']} ⭐{st}")
+            lines.append(f"№{o['id']} · {when} · {html.escape(product_title(o['product_id'], o['stars'], o['coins']))} · {o['stars']} ⭐{st}")
     else:
         lines.append("\nПокупок ще немає. Магазин: /stars")
     lines.append("\nПроблема з оплатою: /paysupport")
@@ -743,7 +781,7 @@ def setup(bot, flask_app, webapp_user_id, admin_id, webapp_url=None, is_admin=No
             _reply(message, f"⭐ Дякуємо за оплату! Товар з замовлення №{order['id']} видам трохи пізніше. /paysupport")
             _notify_admin(f"⚠️ Не видано замовлення №{order['id']} ({order['stars']} ⭐). Видати: /starsales fix")
             return
-        title = html.escape(product_title(order['product_id'], order['stars']))
+        title = html.escape(product_title(order['product_id'], order['stars'], order.get('coins')))
         text = f"🎉 <b>Дякуємо за підтримку!</b>\n\nОплачено: {title} · {order['stars']} ⭐\n\n" + \
                "\n".join(html.escape(g) for g in got)
         if int(order['chat_id']) != int(message.chat.id) and PRODUCTS[order['product_id']]['cat'] in ('coins', 'items', 'skins'):
@@ -769,6 +807,7 @@ def setup(bot, flask_app, webapp_user_id, admin_id, webapp_url=None, is_admin=No
             return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
         try:
             chat_id = _chat_arg(request.args.get('chat_id'))
+            level = player_level(uid, chat_id)
             cats = []
             for cat, label in CATEGORIES:
                 items = []
@@ -776,13 +815,13 @@ def setup(bot, flask_app, webapp_user_id, admin_id, webapp_url=None, is_admin=No
                     if p['cat'] != cat or p['id'] == 'tip':
                         continue
                     items.append({'id': p['id'], 'title': p['title'], 'desc': p['desc'], 'stars': p['stars'],
-                                  'effects': product_effects(p), 'owned': owned(p, uid, chat_id)})
+                                  'effects': product_effects(p, level), 'owned': owned(p, uid, chat_id)})
                 cats.append({'id': cat, 'title': label, 'items': items})
             have = user_badges(uid)
             shown = shown_badge_id(uid)
             badges = [{'id': bid, 'icon': b['icon'], 'name': b['name'], 'owned': bid in have, 'shown': bid == shown}
                       for bid, b in sorted(BADGES.items(), key=lambda x: x[1]['rank'])]
-            history = [{'id': o['id'], 'title': product_title(o['product_id'], o['stars']), 'stars': o['stars'],
+            history = [{'id': o['id'], 'title': product_title(o['product_id'], o['stars'], o['coins']), 'stars': o['stars'],
                         'status': o['status'], 'paid_at': o['paid_at']} for o in user_orders(uid)]
             return jsonify({'success': True, 'data': {
                 'categories': cats, 'badges': badges, 'total_stars': total_stars(uid),
