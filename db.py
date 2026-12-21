@@ -4565,7 +4565,7 @@ def marry_children(child1_id, child2_id, user_id, chat_id):
         
         # Перевірка що користувач має право на одруження
         if user_id not in [child1_owner, child1_co_owner, child2_owner, child2_co_owner]:
-            return {'error': 'У вас немає прав на одруження цих дітей'}
+            return {'error': 'У тебе немає прав одружувати цих дітей'}
 
         # Створюємо онука
         now = int(time.time())

@@ -91,8 +91,8 @@ function showAuthPrompt() {
     promptDiv.style.cssText = 'text-align:center;padding:60px 20px;color:#8b8b9e;';
     promptDiv.innerHTML = `
         <div style="font-size:48px;margin-bottom:20px;">🔐</div>
-        <h3 style="color:#fff;margin-bottom:10px;">Підключіть Telegram</h3>
-        <p style="margin-bottom:20px;">Цей Web App працює тільки через Telegram.<br>Відкрийте бота та натисніть /webapp</p>
+        <h3 style="color:#fff;margin-bottom:10px;">Відкрий через Telegram</h3>
+        <p style="margin-bottom:20px;">Цей Web App працює тільки через Telegram.<br>Відкрий бота й напиши /webapp</p>
     `;
 
     // Hide tabs while showing auth prompt
@@ -512,7 +512,7 @@ async function loadInventory() {
                         <span class="item-icon">${item.icon || '📦'}</span>
                         <div class="item-details">
                             <span class="item-name">${item.name}</span>
-                            <span class="item-quantity">x${item.quantity}${item.effects && item.effects.length ? '' : (item.description ? ' — ' + item.description : '')}</span>
+                            <span class="item-quantity">x${item.quantity}${item.effects && item.effects.length ? '' : (item.description ? ': ' + item.description : '')}</span>
                             ${effectsHtml(item.effects)}
                         </div>
                     </div>
@@ -621,7 +621,7 @@ async function loadLeaderboard() {
         
         // Load chat top - only if chatId is valid
         if (!chatId || chatId === 0) {
-            document.getElementById('chatTop').innerHTML = '<div style="padding: 20px; text-align: center; color: var(--tg-theme-hint-color);">Оберіть чат</div>';
+            document.getElementById('chatTop').innerHTML = '<div style="padding: 20px; text-align: center; color: var(--tg-theme-hint-color);">Обери чат</div>';
             return;
         }
         
@@ -801,11 +801,11 @@ function feedHryak() {
                     const msg = `Вага: ${d.old_weight} → ${d.new_weight} кг (${d.change >= 0 ? '+' : ''}${d.change})` + extra;
                     showResultSheet('🍽️ Хряк наївся!', msg);
                 } else {
-                    toast(data.message || 'Помилка годування', 'error');
+                    toast(data.message || 'Не вийшло нагодувати, спробуй ще раз', 'error');
                 }
             } catch (error) {
                 console.error('Error feeding:', error);
-                toast('Помилка годування', 'error');
+                toast('Не вийшло нагодувати, спробуй ще раз', 'error');
             } finally {
                 showLoading(false);
                 feeding = false;
@@ -930,11 +930,11 @@ function useEnergy(qty) {
                     if ((d.extra || []).length) msg += '\n\n' + d.extra.join('\n');
                     showResultSheet('⚡ Хряк наївся!', msg);
                 } else if (!data.duplicate) {
-                    toast(data.message || 'Помилка годування', 'error');
+                    toast(data.message || 'Не вийшло нагодувати, спробуй ще раз', 'error');
                 }
             } catch (error) {
                 console.error('Error using energy:', error);
-                toast('Помилка годування', 'error');
+                toast('Не вийшло нагодувати, спробуй ще раз', 'error');
             } finally {
                 showLoading(false);
                 usingEnergy = false;
@@ -1055,11 +1055,11 @@ async function buyItem(itemId, price, quantity = 1, name = '') {
                     loadUserData();
                     loadInventory();
                 } else if (!data.duplicate) {
-                    toast(data.message || 'Помилка купівлі', 'error');
+                    toast(data.message || 'Не вийшло купити, спробуй ще раз', 'error');
                 }
             } catch (error) {
                 console.error('Error buying item:', error);
-                toast('Помилка купівлі', 'error');
+                toast('Не вийшло купити, спробуй ще раз', 'error');
             } finally {
                 showLoading(false);
                 buyingItems.delete(itemId);
@@ -1100,11 +1100,11 @@ async function buySkin(skinName, price) {
                     loadUserData();
                     loadMySkins();
                 } else {
-                    toast(data.message || 'Помилка купівлі', 'error');
+                    toast(data.message || 'Не вийшло купити, спробуй ще раз', 'error');
                 }
             } catch (error) {
                 console.error('Error buying skin:', error);
-                toast('Помилка купівлі', 'error');
+                toast('Не вийшло купити, спробуй ще раз', 'error');
             } finally {
                 showLoading(false);
             }
@@ -1144,11 +1144,11 @@ async function useItem(itemId) {
             loadUserData();
             loadInventory();
         } else {
-            toast(data.message || 'Помилка використання', 'error');
+            toast(data.message || 'Не вийшло використати, спробуй ще раз', 'error');
         }
     } catch (error) {
         console.error('Error using item:', error);
-        toast('Помилка використання', 'error');
+        toast('Не вийшло використати, спробуй ще раз', 'error');
     }
 }
 
@@ -1209,7 +1209,7 @@ async function openCommand(command) {
         }
     } catch (error) {
         console.error('Error executing command:', error);
-        tg.showAlert(`${command}\n\n❌ Помилка виконання`);
+        tg.showAlert(`${command}\n\n❌ Команда не спрацювала, спробуй ще раз`);
     }
 }
 
