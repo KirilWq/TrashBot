@@ -13561,7 +13561,7 @@ def event_progress_cmd(message):
                     text += f"Нагорода отримана: {'Так' if progress['reward_claimed'] else 'Ні'}\n\n"
 
         if not found:
-            text = "📭 Ти поки не в жодному івенті.\n\nГлянь, що є: /events. Приєднатися: /eventjoin <id>."
+            text = "📭 Поки ти без івентів.\n\nГлянь, що є: /events. Приєднатися: /eventjoin <id>."
 
         bot.reply_to(message, text, parse_mode="Markdown")
 

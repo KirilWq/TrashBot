@@ -2914,7 +2914,6 @@
 "%\n\n**Порада:**\nЧим більше грають, тим більший прибуток!": "%\n\n**Tip:**\nThe more people play, the bigger the profit!",
 "**Використання:**\n/equipskin <назва>: одягнути скін": "**Usage:**\n/equipskin <name>: put on a skin",
 "**Команди:**\n/eventjoin <event_id>: приєднатися до івенту\n/eventprogress: перевірити прогрес\n/eventsclaim <event_id>: забрати нагороду": "**Commands:**\n/eventjoin <event_id>: join an event\n/eventprogress: check progress\n/eventsclaim <event_id>: claim the reward",
-"📭 Ти поки не в жодному івенті.\n\nГлянь, що є: /events. Приєднатися: /eventjoin <id>.": "📭 You're not in any event yet.\n\nSee what's on: /events. Join: /eventjoin <id>.",
 ").\nНаступне відкриється завтра після опівночі за Києвом.": ").\nThe next one opens tomorrow after midnight Kyiv time.",
 "🎮 **Web App готовий!**\n\nТам усе під рукою:\n- 🐷 Профіль хряка\n- 🏪 Магазин скінів\n- 🎒 Інвентар\n- 🏆 Лідерборди\n\nТисни кнопку нижче 👇": "🎮 **The Web App is ready!**\n\nEverything's in one place there:\n- 🐷 Hog profile\n- 🏪 Skin shop\n- 🎒 Inventory\n- 🏆 Leaderboards\n\nHit the button below 👇",
 "Нагодувати хряка (/feed 10: 10 разів енергетиками)": "Feed the hog (/feed 10: 10 times with energy drinks)",
@@ -3122,5 +3121,6 @@
 "/guild_war_status: статус воєн": "/guild_war_status: wars status",
 "У тебе немає прав одружувати цих дітей": "You're not allowed to marry these kids",
 "🪙 Хряк знайшов монетку під коритом.": "🪙 Your hog found a coin under the trough.",
-"🛁 Хряк скупався в грязюці й посвіжішав.": "🛁 Your hog had a mud bath and freshened up."
+"🛁 Хряк скупався в грязюці й посвіжішав.": "🛁 Your hog had a mud bath and freshened up.",
+"📭 Поки ти без івентів.\n\nГлянь, що є: /events. Приєднатися: /eventjoin <id>.": "📭 No events for you yet.\n\nSee what's on: /events. Join: /eventjoin <id>."
 }
