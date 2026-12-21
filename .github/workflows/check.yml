@@ -28,6 +28,10 @@ jobs:
           if grep -E "undefined name|undefined local" pyflakes.txt; then exit 1; fi
       - name: Locales
         run: python tests/check_locales.py
+      - name: DB pool and nightly backup
+        env:
+          DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
+        run: python tests/db_pool_test.py
       - name: All commands (smoke test)
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/trash

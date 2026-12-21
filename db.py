@@ -10,15 +10,126 @@ logger = logging.getLogger(__name__)
 # Отримуємо connection string зі змінних середовища
 DATABASE_URL = os.environ.get('DATABASE_URL')
 
+import threading as _threading
+
+# Пул підключень: замість нового підключення до Supabase на кожен запит (TLS + вхід,
+# сотні мілісекунд) беремо вже відкрите. Код далі працює як раніше: conn.close()
+# повертає підключення в пул, а не закриває його. DB_POOL=0 вимикає пул.
+POOL_ENABLED = os.environ.get('DB_POOL', '1') != '0'
+POOL_MAX_IDLE = int(os.environ.get('DB_POOL_SIZE', '4'))
+POOL_MAX_AGE = 30 * 60      # старші підключення закриваємо і відкриваємо нові
+POOL_CHECK_AFTER = 20       # якщо підключення простояло довше — перевіряємо SELECT 1
+_pool = []                   # [(conn, created_at, last_used_at)]
+_pool_lock = _threading.Lock()
+
+
+def _new_connection():
+    # prepare_threshold=None: без підготовлених запитів, бо пулер Supabase їх не тримає
+    return psycopg.connect(DATABASE_URL, prepare_threshold=None)
+
+
+class _PooledConnection:
+    """Обгортка над psycopg-підключенням: close() і вихід з `with` повертають його в пул."""
+    __slots__ = ('_conn', '_created')
+
+    def __init__(self, conn, created):
+        self._conn = conn
+        self._created = created
+
+    def __getattr__(self, name):
+        if name in _PooledConnection.__slots__:
+            raise AttributeError(name)
+        conn = self._conn
+        if conn is None:
+            raise psycopg.InterfaceError('connection already returned to pool')
+        return getattr(conn, name)
+
+    @property
+    def closed(self):
+        return self._conn is None or self._conn.closed
+
+    def close(self):
+        conn = getattr(self, '_conn', None)
+        self._conn = None
+        if conn is not None:
+            _release(conn, self._created)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        conn = self._conn
+        if conn is not None and not conn.closed:
+            try:
+                if exc_type is None:
+                    conn.commit()
+                else:
+                    conn.rollback()
+            except Exception:
+                pass
+        self.close()
+        return False
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+def _release(conn, created):
+    try:
+        if conn.closed or conn.broken or time.time() - created > POOL_MAX_AGE:
+            conn.close()
+            return
+        if conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+            conn.rollback()  # як і звичайний close(): незбережене відкидається
+        with _pool_lock:
+            if len(_pool) < POOL_MAX_IDLE:
+                _pool.append((conn, created, time.time()))
+                return
+        conn.close()
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _take_pooled():
+    while True:
+        with _pool_lock:
+            if not _pool:
+                return None
+            conn, created, used = _pool.pop()
+        try:
+            if conn.closed or conn.broken or time.time() - created > POOL_MAX_AGE:
+                conn.close()
+                continue
+            if time.time() - used > POOL_CHECK_AFTER:
+                conn.execute('SELECT 1')
+                conn.rollback()
+            return _PooledConnection(conn, created)
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def get_connection():
-    """Отримує з'єднання з базою (просте пряме підключення)"""
+    """Отримує з'єднання з базою (з пулу, якщо є вільне)"""
     if not DATABASE_URL:
         logger.error("❌ DATABASE_URL не знайдено!")
         return None
 
     try:
-        conn = psycopg.connect(DATABASE_URL)
-        return conn
+        if POOL_ENABLED:
+            conn = _take_pooled()
+            if conn is not None:
+                return conn
+            return _PooledConnection(_new_connection(), time.time())
+        return psycopg.connect(DATABASE_URL)
     except Exception as e:
         logger.error(f"❌ Помилка підключення до БД: {e}")
         return None

@@ -237,17 +237,48 @@ def _without_markup(call, text, args, kwargs):
         return None
     kwargs = dict(kwargs)
     kwargs.pop('parse_mode', None)
-    logger.warning("⚠️ Telegram не розібрав розмітку, шлю відповідь без неї")
+    start = (_strip_markers(text) if isinstance(text, str) else str(text))[:80].replace('\n', ' ')
+    logger.warning(f"⚠️ Telegram не розібрав розмітку, шлю відповідь без неї. Текст: {start!r}")
     return call(_plain(text), *args, **kwargs)
+
+
+FLOOD_RETRIES = 2
+FLOOD_MAX_WAIT = 15
+
+
+def _flood_wait(e):
+    """Скільки секунд чекати, якщо Telegram відповів 429 Too Many Requests (інакше None)."""
+    if not isinstance(e, ApiTelegramException) or getattr(e, 'error_code', None) != 429:
+        return None
+    try:
+        wait = int((e.result_json or {}).get('parameters', {}).get('retry_after', 1))
+    except Exception:
+        wait = 1
+    return max(1, wait)
+
+
+def _retry_flood(fn):
+    """Обгортка: на 429 чекає retry_after і пробує ще раз (до FLOOD_RETRIES разів)."""
+    def wrapped(*args, **kwargs):
+        for attempt in range(FLOOD_RETRIES + 1):
+            try:
+                return fn(*args, **kwargs)
+            except Exception as e:
+                wait = _flood_wait(e)
+                if wait is None or attempt == FLOOD_RETRIES or wait > FLOOD_MAX_WAIT:
+                    raise
+                logger.warning(f"⚠️ Telegram: забагато запитів, чекаю {wait} с і повторюю ({attempt + 1}/{FLOOD_RETRIES})")
+                time.sleep(wait)
+    return wrapped
 
 
 # ---------- підключення до бота ----------
 
 def install(bot):
     """Підміняє методи відправки бота, щоб усі відповіді перекладались."""
-    orig_send = bot.send_message
-    orig_edit = bot.edit_message_text
-    orig_answer_cb = bot.answer_callback_query
+    orig_send = _retry_flood(bot.send_message)
+    orig_edit = _retry_flood(bot.edit_message_text)
+    orig_answer_cb = _retry_flood(bot.answer_callback_query)
     orig_answer_inline = bot.answer_inline_query
     orig_exec = bot._exec_task
 

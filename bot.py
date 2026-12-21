@@ -15271,7 +15271,8 @@ logger.info("📦 Handler'и зареєстровано в bot.py")
 # ============================================
 # ФОНОВІ ЗАДАЧІ (війни гільдій, новорічний івент)
 # ============================================
-BACKGROUND_JOBS = [end_wars_job, ny_gift_job]  # викликаються раз на 10 хвилин
+import backup as _backup
+BACKGROUND_JOBS = [end_wars_job, ny_gift_job, _backup.backup_job]  # викликаються раз на 10 хвилин
 
 
 def start_background_jobs():
