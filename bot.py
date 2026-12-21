@@ -1234,11 +1234,55 @@ def chat_player_count(chat_id):
         return len({h.get('user_id') for h in hryaky_data.values() if h.get('chat_id') == chat_id})
 
 
+CHAT_QUEST_KG_PER_PLAYER = 150
+CHAT_QUEST_REWARD = "🍎 вітаміни ×3"
+
+
+def chat_quest_target(chat_id):
+    return CHAT_QUEST_KG_PER_PLAYER * max(2, chat_player_count(chat_id))
+
+
+def chat_quest_after_feed(chat_id, gain):
+    """Набрані кілограми йдуть у спільну ціль чату. Коли ціль досягнута, кожен гравець чату
+    отримує нагороду один раз за тиждень. Повертає рядки для повідомлення."""
+    if chat_id >= 0 or gain <= 0:
+        return []
+    try:
+        if not _db.chat_week_add(chat_id, gain, chat_quest_target(chat_id)):
+            return []
+        players = _db.chat_players(chat_id)
+        for uid, _name in players:
+            add_to_inventory(uid, chat_id, 'vitamins', 3)
+        return [f"🤝 Квест чату на тиждень виконано! Кожен з {len(players)} гравців отримав {CHAT_QUEST_REWARD}"]
+    except Exception as e:
+        logger.error(f"❌ chat_quest_after_feed: {e}")
+        return []
+
+
+@bot.message_handler(commands=['chatquest'])
+def chat_quest_cmd(message):
+    try:
+        if message.chat.type not in ('group', 'supergroup'):
+            bot.reply_to(message, "🤝 Квест чату працює в групі.")
+            return
+        kg, done = _db.chat_week_get(message.chat.id)
+        target = chat_quest_target(message.chat.id)
+        status = "✅ Виконано! Нагороду вже отримали всі гравці." if done else f"📊 {min(kg, target)}/{target} кг"
+        bot.reply_to(message, "🤝 **Квест чату на тиждень**\n\n"
+                     f"Разом наберіть хрякам {target} кг за тиждень ({CHAT_QUEST_KG_PER_PLAYER} кг на кожного гравця).\n"
+                     f"Нагорода кожному: {CHAT_QUEST_REWARD}\n\n{status}\n\nНовий квест щопонеділка.",
+                     parse_mode="Markdown")
+    except Exception as e:
+        logger.error(f"❌ /chatquest: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося показати квест чату.")
+
+
 def after_feed(user_id, chat_id, result):
     """Усе, що стається після будь-якого годування (у чаті, з меню, у веб-застосунку):
     досягнення, квести, сніжинки, пригода. Повертає рядки для повідомлення (Markdown)."""
     lines = []
     actual_change = result['new_weight'] - result['old_weight']
+    lines += chat_quest_after_feed(chat_id, actual_change)
 
     # Досягнення (кожне видається один раз)
     try:
@@ -2985,19 +3029,11 @@ def team_battle_start_callback(call):
 
 @bot.message_handler(commands=['menu'])
 def menu_cmd(message):
-    """Показати головне inline меню з 3 категоріями"""
-    markup = types.InlineKeyboardMarkup(row_width=1)
-    markup.add(
-        types.InlineKeyboardButton("\U0001f437 Хряк та Рейтинг", callback_data="submenu_hryak"),
-        types.InlineKeyboardButton("\u2694\ufe0f Битви та Гільдії", callback_data="submenu_battles"),
-        types.InlineKeyboardButton("\U0001f3b0 Розваги та Економіка", callback_data="submenu_fun"),
-        types.InlineKeyboardButton("\U0001f3af Підор", callback_data="menu_pidor"),
-        types.InlineKeyboardButton("\U0001f525 Roast", callback_data="menu_roast"),
-        types.InlineKeyboardButton("\U0001f52e Fortune", callback_data="menu_fortune"),
-        types.InlineKeyboardButton("\u2b50 Оцінка", callback_data="menu_rate"),
-        types.InlineKeyboardButton(no_translate(i18n.LANG_BUTTON_TEXT), callback_data="langmenu")
-    )
-    bot.reply_to(message, "\U0001f4cb **МЕНЮ КОМАНД**\n\nОбери категорію:", parse_mode="Markdown", reply_markup=markup)
+    """Одне меню: ті самі розділи, що й у /help, плюс вибір мови.
+    Старі кнопки submenu_* у давніх повідомленнях і далі працюють."""
+    text, markup = _help_main()
+    markup.add(types.InlineKeyboardButton(no_translate(i18n.LANG_BUTTON_TEXT), callback_data="langmenu"))
+    bot.reply_to(message, text, parse_mode="HTML", reply_markup=markup)
 
 
 @bot.message_handler(commands=['language', 'lang', 'mova'])
@@ -4899,6 +4935,7 @@ HELP_SECTIONS = [
         ('8ball', "Магічна куля"), ('horoscope', "Гороскоп на день"),
         ('today', "Герой і лох дня"), ('titles', "Титули чату за весь час"),
         ('hallofshame', "Хто найчастіше в /top"), ('week', "Тижнева мета з нагородами"),
+        ('chatquest', "Спільний квест чату на тиждень"),
     ]),
     ('chat', "📊 Чат і адміни", [
         ('top', "Рейтинг чату"), ('stats', "Статистика чату"),
@@ -14117,6 +14154,70 @@ def api_get_user():
         logger.error(f"API /user error: {e}")
         return jsonify({'success': False, 'message': str(e)}), 500
 
+@flask_app.route('/api/webapp/today', methods=['GET'])
+def api_webapp_today():
+    """Вкладка «Сьогодні»: денний бонус, квести, тижнева мета, бос і титули дня одним запитом."""
+    try:
+        user_id = webapp_user_id()
+        if not user_id:
+            return jsonify({'success': False, 'message': 'Відкрий застосунок через Telegram'}), 401
+        chat_id = int(request.args.get('chat_id', 0)) or -1
+        lang = i18n.get_lang(user_id)
+        tr = lambda t: i18n.translate(t, lang) if t else t
+        now = int(time.time())
+
+        daily = None
+        db_daily = _db.get_daily_bonus(user_id, chat_id)
+        if db_daily is not None:
+            left = max(0, 86400 - (now - int(db_daily.get('last_claim') or 0)))
+            daily = {'ready': left == 0, 'left': left, 'streak': int(db_daily.get('streak') or 0)}
+
+        quests = []
+        progress = {q['quest_id']: q for q in get_daily_quests(user_id, chat_id)}
+        for quest_id in todays_quests(chat_id):
+            q = DAILY_QUESTS[quest_id]
+            pd = progress.get(quest_id, {'progress': 0, 'completed': False, 'claimed': False})
+            quests.append({'name': tr(q['name']), 'desc': tr(q['desc']), 'target': q['target'],
+                           'progress': min(int(pd['progress'] or 0), q['target']),
+                           'state': 'claimed' if pd['claimed'] else 'ready' if pd['completed'] else 'open'})
+
+        week = []
+        wp = _db.week_progress(user_id, chat_id)
+        for goal, (_qid, target, title, (_i, _q, label)) in WEEK_GOALS.items():
+            p_, done = wp.get(goal, (0, False))
+            week.append({'title': tr(title), 'progress': min(p_, target), 'target': target, 'done': done,
+                         'reward': tr(label)})
+
+        boss = None
+        b = get_active_boss()
+        if b:
+            last = get_last_boss_attack_time(user_id, chat_id) or 0
+            b_left = max(0, BOSS_COOLDOWN - (now - int(last))) if last else 0
+            boss = {'name': tr(b['name']), 'health': b['health'], 'max_health': b['max_health'],
+                    'level': b['level'], 'ready': b_left == 0, 'left': b_left}
+
+        titles = None
+        if chat_id < 0:
+            row = _db.day_titles(chat_id, _db._kyiv_day())
+            if row:
+                titles = {'hero': row[0], 'hero_reason': tr(row[1]), 'loser': row[2], 'loser_reason': tr(row[3])}
+
+        return jsonify({'success': True, 'data': {
+            'daily': daily, 'quests': quests, 'week': week,
+            'week_all_done': wp.get('all', (0, False))[1], 'week_all_reward': tr(WEEK_ALL_REWARD),
+            'boss': boss, 'titles': titles, 'server_time': now}}), 200
+    except Exception as e:
+        logger.error(f"API /today error: {e}", exc_info=True)
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+def boss_attack_webapp(message):
+    """Удар по босу з веб-застосунку (відповідь перехоплюється й показується в застосунку)."""
+    text, _ok = boss_attack_flow(message.from_user.id, message.chat.id,
+                                 getattr(message.from_user, 'username', '') or '')
+    bot.reply_to(message, text, parse_mode="Markdown")
+
+
 @flask_app.route('/api/webapp/user-chats', methods=['GET'])
 def api_get_user_chats():
     """Отримати чати користувача"""
@@ -14891,7 +14992,7 @@ def api_execute_command():
         handlers = {
             'grow': grow_hryak, 'daily': daily_cmd, 'quests': quests_cmd,
             'achievements': achievements_cmd, 'menu': menu_cmd, 'help': help_cmd,
-            'boss': boss_cmd,
+            'boss': boss_cmd, 'boss_attack': boss_attack_webapp, 'week': week_cmd,
         }
         handler = handlers.get(command)
         if not handler:

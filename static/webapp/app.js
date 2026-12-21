@@ -142,6 +142,9 @@ function initApp() {
     // Their text and state are set by updateFeedButtons() once user data arrives.
     tg.MainButton.onClick(feedHryak);
     document.getElementById('feedBtn').addEventListener('click', feedHryak);
+    document.getElementById('todayDailyBtn').addEventListener('click', async () => { await openCommand('/daily'); loadToday(); });
+    document.getElementById('todayQuestsBtn').addEventListener('click', () => openCommand('/quests'));
+    document.getElementById('todayBossBtn').addEventListener('click', async () => { await openCommand('/boss_attack'); loadToday(); });
     setupEnergyPanel();
     setInterval(updateFeedButtons, 30000);
 
@@ -294,6 +297,9 @@ function loadTabData(tabId) {
     switch(tabId) {
         case 'profile':
             refreshNyEvent();
+            break;
+        case 'today':
+            loadToday();
             break;
         case 'shop':
             loadShop();
@@ -1306,3 +1312,80 @@ async function loadUserChats() {
 
 // Track current tab
 let currentTab = 'profile';
+
+
+// ---------- 📅 Вкладка «Сьогодні» ----------
+function hmText(seconds) {
+    const totalMin = Math.ceil(seconds / 60);
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return h > 0 ? `${h} год ${m} хв` : `${m} хв`;
+}
+
+function progressBar(p, t) {
+    const pct = t > 0 ? Math.round(Math.min(p, t) / t * 100) : 0;
+    return `<div class="today-bar"><div class="today-bar-fill" style="width:${pct}%"></div></div>`;
+}
+
+async function loadToday() {
+    const feedEl = document.getElementById('todayFeed');
+    if (!feedEl) return;
+    if (!feedState.hasHryak) {
+        feedEl.textContent = '🐷 Спочатку заведи хряка: /grow';
+    } else {
+        const left = feedSecondsLeft();
+        feedEl.textContent = left > 0 ? `🍽 Нагодувати можна через ${hmText(left)}` : '🍽 Хряк голодний, тисни кнопку внизу!';
+    }
+    try {
+        const chatId = userData.chat_id || -1;
+        const response = await apiFetch(`${API_BASE}/today?chat_id=${chatId}`);
+        const res = await response.json();
+        if (!res.success) return;
+        const d = res.data;
+
+        const dailyEl = document.getElementById('todayDaily');
+        const dailyBtn = document.getElementById('todayDailyBtn');
+        if (d.daily) {
+            dailyEl.textContent = d.daily.ready
+                ? `🎁 Щоденний бонус чекає! Стрік: ${d.daily.streak}`
+                : `🎁 Щоденний бонус через ${hmText(d.daily.left)}. Стрік: ${d.daily.streak}`;
+            dailyBtn.disabled = !d.daily.ready;
+        }
+
+        document.getElementById('todayQuests').innerHTML = (d.quests || []).map(q => {
+            const mark = q.state === 'claimed' ? '✅' : q.state === 'ready' ? '🎁' : '⬜';
+            return `<div class="today-item"><div>${mark} <b>${escapeHtml(q.name)}</b>: ${escapeHtml(q.desc)}</div>
+                    ${progressBar(q.progress, q.target)}<div class="today-small">${q.progress}/${q.target}</div></div>`;
+        }).join('') || '<div class="today-small">Квестів сьогодні немає</div>';
+
+        const weekHtml = (d.week || []).map(w => `<div class="today-item"><div>${w.done ? '✅' : '⬜'} ${escapeHtml(w.title)}</div>
+                ${progressBar(w.progress, w.target)}<div class="today-small">${w.progress}/${w.target}. Нагорода: ${escapeHtml(w.reward)}</div></div>`).join('');
+        document.getElementById('todayWeek').innerHTML = weekHtml +
+            `<div class="today-small">${d.week_all_done ? '✅' : '🏆'} За всі три: ${escapeHtml(d.week_all_reward || '')}</div>`;
+
+        const bossEl = document.getElementById('todayBoss');
+        const bossBtn = document.getElementById('todayBossBtn');
+        if (d.boss) {
+            bossEl.innerHTML = `${escapeHtml(d.boss.name)} (рівень ${d.boss.level}): ❤️ ${d.boss.health}/${d.boss.max_health}` +
+                progressBar(d.boss.health, d.boss.max_health) +
+                (d.boss.ready ? '' : `<div class="today-small">Наступний удар через ${hmText(d.boss.left)}</div>`);
+            bossBtn.disabled = !d.boss.ready || !feedState.hasHryak;
+            bossBtn.style.display = '';
+        } else {
+            bossEl.textContent = 'Зараз немає боса.';
+            bossBtn.style.display = 'none';
+        }
+
+        const tBlock = document.getElementById('todayTitlesBlock');
+        if (d.titles) {
+            document.getElementById('todayTitles').innerHTML =
+                `🏅 Герой дня: <b>${escapeHtml(d.titles.hero)}</b> ${escapeHtml(d.titles.hero_reason)}<br>` +
+                `🤡 Лох дня: <b>${escapeHtml(d.titles.loser)}</b> ${escapeHtml(d.titles.loser_reason)}`;
+            tBlock.style.display = '';
+        } else {
+            tBlock.style.display = 'none';
+        }
+    } catch (error) {
+        console.error('Error loading today:', error);
+    }
+}

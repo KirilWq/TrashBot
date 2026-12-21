@@ -33,6 +33,7 @@
 
         <!-- Tabs Navigation -->
         <nav class="tabs">
+            <button class="tab-btn" data-tab="today"><span>📅 Сьогодні</span></button>
             <button class="tab-btn active" data-tab="profile"><span>🐷 Профіль</span></button>
             <button class="tab-btn" data-tab="shop"><span>🏪 Магазин</span></button>
             <button class="tab-btn" data-tab="inventory"><span>🎒 Інвентар</span></button>
@@ -134,6 +135,34 @@
                             <span id="childrenStats">0</span>
                         </div>
                     </div>
+                </div>
+            </div>
+
+            <!-- Today Tab -->
+            <div class="tab-content" id="today">
+                <div class="section today-block">
+                    <h3>🍽 Годування і бонус</h3>
+                    <div id="todayFeed" class="today-line"></div>
+                    <div id="todayDaily" class="today-line"></div>
+                    <button class="btn btn-primary" id="todayDailyBtn">🎁 Забрати щоденний бонус</button>
+                </div>
+                <div class="section today-block">
+                    <h3>📋 Квести на сьогодні</h3>
+                    <div id="todayQuests"></div>
+                    <button class="btn btn-secondary" id="todayQuestsBtn">📋 Відкрити квести</button>
+                </div>
+                <div class="section today-block">
+                    <h3>🎯 Тижнева мета</h3>
+                    <div id="todayWeek"></div>
+                </div>
+                <div class="section today-block" id="todayBossBlock">
+                    <h3>🐲 Бос</h3>
+                    <div id="todayBoss" class="today-line"></div>
+                    <button class="btn btn-primary" id="todayBossBtn">⚔️ Вдарити боса</button>
+                </div>
+                <div class="section today-block" id="todayTitlesBlock" style="display:none">
+                    <h3>🏅 Титули дня</h3>
+                    <div id="todayTitles" class="today-line"></div>
                 </div>
             </div>
 

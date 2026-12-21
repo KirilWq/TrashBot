@@ -8971,3 +8971,33 @@ def top_hall(chat_id, limit=10):
                   WHERE name IS NOT NULL GROUP BY name ORDER BY sum(gold) DESC, count(*) DESC LIMIT %s''',
               (chat_id, chat_id, chat_id, limit), fetch='all') or []
     return [(r[0], int(r[1]), int(r[2])) for r in rows]
+
+
+# ---------- 🤝 Квест чату на тиждень (/chatquest) ----------
+
+def _ensure_chat_week():
+    _ensure('chat_week', '''CREATE TABLE IF NOT EXISTS chat_week (
+        chat_id BIGINT NOT NULL, week TEXT NOT NULL, kg BIGINT DEFAULT 0, done BOOLEAN DEFAULT FALSE,
+        PRIMARY KEY (chat_id, week))''')
+
+
+def chat_week_add(chat_id, kg, target):
+    """+kg до спільної ваги чату за тиждень. Повертає True рівно один раз, коли ціль щойно досягнута."""
+    _ensure_chat_week()
+    week = _week_key()
+    row = _q('''INSERT INTO chat_week (chat_id, week, kg) VALUES (%s, %s, %s)
+                ON CONFLICT (chat_id, week) DO UPDATE SET kg = chat_week.kg + EXCLUDED.kg
+                RETURNING kg, done''', (chat_id, week, int(kg)), fetch='one')
+    if not row or row[1] or row[0] < target:
+        return False
+    flipped = _q('UPDATE chat_week SET done = TRUE WHERE chat_id = %s AND week = %s AND NOT done',
+                 (chat_id, week), fetch='rowcount')
+    return bool(flipped)
+
+
+def chat_week_get(chat_id):
+    """(кг за цей тиждень, виконано)."""
+    _ensure_chat_week()
+    row = _q('SELECT kg, done FROM chat_week WHERE chat_id = %s AND week = %s',
+             (chat_id, _week_key()), fetch='one')
+    return (int(row[0]), bool(row[1])) if row else (0, False)
