@@ -111,6 +111,31 @@ for data in getattr(B, 'SMOKE_BUTTONS', []):
         new = errors[before:] + ['REPLY: ' + x[:150] for x in SENT[sb:] if 'Помилка:' in x] + ['BAD_MARKDOWN: ' + x for x in BADMD[mb:]]
         if new:
             results.setdefault('button:' + data, []).append({"chat": "group" if cid < 0 else "private", "err": new[:2]})
+# Веб-застосунок: головні запити від гравця з хряком (підписані initData, як від Telegram)
+def init_data(uid=111):
+    import hmac, hashlib, urllib.parse
+    params = {"auth_date": str(int(time.time())), "query_id": "q", "user": json.dumps(dict(USER, id=uid))}
+    dcs = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
+    key = hmac.new(b"WebAppData", os.environ['BOT_TOKEN'].encode(), hashlib.sha256).digest()
+    params["hash"] = hmac.new(key, dcs.encode(), hashlib.sha256).hexdigest()
+    return urllib.parse.urlencode(params)
+client = B.flask_app.test_client()
+hdr = {"X-Telegram-Init-Data": init_data()}
+web_checks = [("GET", "/api/webapp/today?chat_id=-100500", None), ("GET", "/api/webapp/today?chat_id=111", None),
+              ("GET", "/api/webapp/user?chat_id=-100500", None)]
+web_checks += [("POST", "/api/webapp/execute", {"chat_id": -100500, "command": c})
+               for c in ("daily", "quests", "week", "boss", "boss_attack", "menu")]
+for method, url, body in web_checks:
+    before = len(errors)
+    try:
+        r = client.get(url, headers=hdr) if method == "GET" else client.post(url, headers=hdr, json=body)
+        j = r.get_json(silent=True) or {}
+        bad = r.status_code != 200 or not j.get("success")
+        new = errors[before:] + ([f"HTTP {r.status_code}: {str(j)[:150]}"] if bad else [])
+    except Exception as e:
+        new = [f"UNCAUGHT {e!r}"]
+    if new:
+        results.setdefault("web:" + url + (" " + body["command"] if body else ""), []).append({"err": new[:2]})
 if dups:
     results['duplicate_handlers'] = sorted(set(dups))
 print(json.dumps({"commands": len(cmds), "failing": len(results), "details": results}, ensure_ascii=False, indent=1), flush=True)
