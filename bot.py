@@ -1294,6 +1294,7 @@ def after_feed(user_id, chat_id, result):
     lines = []
     actual_change = result['new_weight'] - result['old_weight']
     lines += chat_quest_after_feed(chat_id, actual_change)
+    season_after_feed(user_id, chat_id, actual_change)
 
     # Досягнення (кожне видається один раз)
     try:
@@ -4977,6 +4978,8 @@ HELP_SECTIONS = [
         ('hallofshame', "Хто найчастіше в /top"), ('week', "Тижнева мета з нагородами"),
         ('chatquest', "Спільний квест чату на тиждень"),
         ('valentine', "Валентинка людині (у лютому дає сердечка)"), ('quizparty', "Вікторина на весь чат"),
+        ('race', "Перегони хряків за енергетики"), ('season', "Сезон чату: місячний рейтинг"),
+        ('addphrase', "Додати свою фразу (схвалює адмін)"),
     ]),
     ('chat', "📊 Чат і адміни", [
         ('top', "Рейтинг чату"), ('stats', "Статистика чату"),
@@ -5534,7 +5537,7 @@ def roast(message):
     if offensive_fun_off(message):
         return
     who = get_user_from_message(message)
-    roast_text = pick_fresh(message.chat.id, 'roast', ROASTS)
+    roast_text = pick_fresh(message.chat.id, 'roast', fun_pool(message.chat.id, 'roast', ROASTS))
     bot.reply_to(message, f"🔥 {who}, {roast_text} 🔥")
 
 
@@ -5543,7 +5546,7 @@ def insult(message):
     if offensive_fun_off(message):
         return
     who = get_user_from_message(message)
-    insult_text = pick_fresh(message.chat.id, 'insult', INSULTS)
+    insult_text = pick_fresh(message.chat.id, 'insult', fun_pool(message.chat.id, 'insult', INSULTS))
     bot.reply_to(message, f"💢 {who}, {insult_text} 💢")
 
 
@@ -5552,7 +5555,7 @@ def hard_insult(message):
     if offensive_fun_off(message):
         return
     who = get_user_from_message(message)
-    insult_text = pick_fresh(message.chat.id, 'hardinsult', HARD_INSULTS)
+    insult_text = pick_fresh(message.chat.id, 'hardinsult', fun_pool(message.chat.id, 'hardinsult', HARD_INSULTS))
     bot.reply_to(message, f"🖕 {who}, {insult_text} 🖕")
 
 
@@ -5567,7 +5570,7 @@ def rate(message):
 @bot.message_handler(commands=['fortune'])
 def fortune(message):
     who = get_user_from_message(message)
-    bot.reply_to(message, f"🔮 {who}, {pick_fresh(message.chat.id, 'fortune', FORTUNES)}")
+    bot.reply_to(message, f"🔮 {who}, {pick_fresh(message.chat.id, 'fortune', fun_pool(message.chat.id, 'fortune', FORTUNES))}")
 
 
 @bot.message_handler(commands=['whosgay'])
@@ -5595,7 +5598,7 @@ def slap(message):
     if offensive_fun_off(message):
         return
     who = get_user_from_message(message)
-    bot.reply_to(message, f"👋 {who}, {pick_fresh(message.chat.id, 'slap', SLAP_PHRASES)}")
+    bot.reply_to(message, f"👋 {who}, {pick_fresh(message.chat.id, 'slap', fun_pool(message.chat.id, 'slap', SLAP_PHRASES))}")
 
 
 # Теми для /fact <тема>: перша тема, чиє слово є у факті (свині перш за все)
@@ -5705,12 +5708,12 @@ def hall_of_shame(message):
 @bot.message_handler(commands=['compliment'])
 def compliment(message):
     who = get_user_from_message(message)
-    bot.reply_to(message, f"💐 {who}, {pick_fresh(message.chat.id, 'compliment', COMPLIMENTS)} 💐")
+    bot.reply_to(message, f"💐 {who}, {pick_fresh(message.chat.id, 'compliment', fun_pool(message.chat.id, 'compliment', COMPLIMENTS))} 💐")
 
 
 @bot.message_handler(commands=['excuse'])
 def excuse(message):
-    bot.reply_to(message, f"🙄 Відмазка дня: {pick_fresh(message.chat.id, 'excuse', EXCUSES)}")
+    bot.reply_to(message, f"🙄 Відмазка дня: {pick_fresh(message.chat.id, 'excuse', fun_pool(message.chat.id, 'excuse', EXCUSES))}")
 
 
 @bot.message_handler(commands=['8ball'])
@@ -5945,6 +5948,275 @@ def quizparty_answer(call):
         logger.error(f"❌ quizparty answer: {e}", exc_info=True)
         try:
             bot.answer_callback_query(call.id)
+        except Exception:
+            pass
+
+
+# ✍️ Фрази гравців: /addphrase <вид> текст, адмін чату схвалює кнопкою
+PHRASE_KINDS = {
+    'insult': "/insult", 'hardinsult': "/hardinsult", 'roast': "/roast", 'fortune': "/fortune",
+    'slap': "/slap", 'compliment': "/compliment", 'excuse': "/excuse",
+}
+PHRASE_MAX_LEN = 200
+_custom_cache = {}
+
+
+def fun_pool(chat_id, kind, base):
+    """Вбудовані фрази плюс схвалені фрази гравців цього чату (кеш 5 хв)."""
+    try:
+        hit = _custom_cache.get(chat_id)
+        if not hit or time.time() - hit[1] > 300:
+            hit = (_db.phrases_approved(chat_id), time.time())
+            _custom_cache[chat_id] = hit
+        extra = hit[0].get(kind) or []
+        return list(base) + [no_translate(t) for t in extra] if extra else base
+    except Exception as e:
+        logger.warning(f"⚠️ fun_pool: {e}")
+        return base
+
+
+@bot.message_handler(commands=['addphrase'])
+def addphrase_cmd(message):
+    try:
+        if message.chat.type not in ('group', 'supergroup'):
+            bot.reply_to(message, "✍️ Свої фрази додаються в групі, і їх схвалює адмін чату.")
+            return
+        parts = (message.text or '').split(maxsplit=2)
+        kinds = ", ".join(PHRASE_KINDS)
+        if len(parts) < 3 or parts[1].lower().lstrip('/') not in PHRASE_KINDS:
+            bot.reply_to(message, f"✍️ Напиши: /addphrase вид текст\nВиди: {no_translate(kinds)}\n"
+                                  "Наприклад: /addphrase insult ти як шкарпетка без пари")
+            return
+        kind = parts[1].lower().lstrip('/')
+        text = parts[2].strip()
+        if len(text) > PHRASE_MAX_LEN:
+            bot.reply_to(message, f"✍️ Задовга фраза: до {PHRASE_MAX_LEN} знаків.")
+            return
+        pid = _db.phrase_add(message.chat.id, kind, text, message.from_user.id)
+        if not pid:
+            bot.reply_to(message, "✍️ У тебе вже 5 фраз чекають на перевірку. Хай адмін спершу їх подивиться.")
+            return
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("✅ Схвалити", callback_data=f"cp_ok_{pid}"),
+                   types.InlineKeyboardButton("❌ Відхилити", callback_data=f"cp_no_{pid}"))
+        bot.reply_to(message, f"✍️ Нова фраза для {PHRASE_KINDS[kind]}:\n«{no_translate(text)}»\n\n"
+                              "Адмін чату, схвалиш?", reply_markup=markup)
+    except Exception as e:
+        logger.error(f"❌ /addphrase: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося додати фразу.")
+
+
+@bot.callback_query_handler(func=lambda call: (call.data or '').startswith(('cp_ok_', 'cp_no_')))
+def addphrase_decide(call):
+    try:
+        chat_id = call.message.chat.id
+        if not is_group_admin(chat_id, call.from_user.id):
+            bot.answer_callback_query(call.id, "Це вирішує адмін чату.")
+            return
+        approve = call.data.startswith('cp_ok_')
+        pid = int(call.data.rsplit('_', 1)[1])
+        res = _db.phrase_decide(pid, chat_id, approve)
+        if not res:
+            bot.answer_callback_query(call.id, "Цю фразу вже розглянули.")
+            return
+        _custom_cache.pop(chat_id, None)
+        kind, text = res
+        verdict = "✅ Схвалено" if approve else "❌ Відхилено"
+        bot.edit_message_text(f"✍️ {PHRASE_KINDS.get(kind, kind)}: «{no_translate(text)}»\n\n{verdict}",
+                              chat_id, call.message.message_id)
+        bot.answer_callback_query(call.id, verdict)
+    except Exception as e:
+        logger.error(f"❌ addphrase decide: {e}", exc_info=True)
+        try:
+            bot.answer_callback_query(call.id)
+        except Exception:
+            pass
+
+
+# 🏆 Сезон чату: хто більше набрав кілограмів хряку за місяць, отримує скін «Чемпіон сезону»
+def season_after_feed(user_id, chat_id, gain):
+    if chat_id >= 0 or gain <= 0:
+        return
+    try:
+        h = get_hryak(user_id, chat_id) or {}
+        _db.season_add(chat_id, user_id, h.get('username') or None, gain)
+    except Exception as e:
+        logger.warning(f"⚠️ season_after_feed: {e}")
+
+
+@bot.message_handler(commands=['season'])
+def season_cmd(message):
+    try:
+        if message.chat.type not in ('group', 'supergroup'):
+            bot.reply_to(message, "🏆 Сезон чату працює в групі.")
+            return
+        chat_id = message.chat.id
+        top = _db.season_top(chat_id)
+        lines = ["🏆 **Сезон чату**", "", "Хто за місяць набере хряку найбільше кілограмів, отримає скін «Чемпіон сезону».", ""]
+        medals = ["🥇", "🥈", "🥉"]
+        if top:
+            for i, (_uid, name, kg) in enumerate(top):
+                lines.append(f"{medals[i] if i < 3 else str(i + 1) + '.'} {no_translate(escape_markdown(name))}: +{kg} кг")
+        else:
+            lines.append("Цього місяця ще ніхто не набрав ваги.")
+        champ = _db.season_champion(chat_id, _db._month_key(1))
+        if champ:
+            lines += ["", f"👑 Чемпіон минулого місяця: {no_translate(escape_markdown(champ[1]))} (+{champ[2]} кг)"]
+        bot.reply_to(message, "\n".join(lines), parse_mode="Markdown")
+    except Exception as e:
+        logger.error(f"❌ /season: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося показати сезон.")
+
+
+def season_job():
+    """Фонова задача: на початку місяця нагороджує переможців минулого місяця (раз на чат)."""
+    month = _db._month_key(1)
+    skin = get_skin_by_name('season_champ')
+    for chat_id, uid, name, kg in _db.season_close_month(month):
+        if skin:
+            buy_skin(uid, chat_id, skin['id'])
+        try:
+            if _db.chat_setting(chat_id, 'autoposts'):
+                bot.send_message(chat_id, f"🏆 Сезон чату закінчився ({month})! Чемпіон: {no_translate(name)} (+{kg} кг). "
+                                          "Нагорода: скін «Чемпіон сезону» (/equipskin season_champ). Новий сезон уже йде: /season")
+        except Exception as e:
+            logger.warning(f"⚠️ season_job {chat_id}: {e}")
+
+
+# 🏁 Перегони хряків: вхід 1 ⚡ енергетик, переможець забирає всі
+RACE_JOIN_SECONDS = 60
+RACE_COOLDOWN = 1800
+RACE_MAX = 8
+
+
+def _race_refund(chat_id, players):
+    for uid, _name in players:
+        add_to_inventory(int(uid), chat_id, 'energy', 1)
+
+
+def _race_join_markup(race_id):
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("🏁 Вступити (1 ⚡)", callback_data=f"race_join_{race_id}"))
+    return markup
+
+
+def _race_try_join(chat_id, race_id, user):
+    """Забирає 1 енергетик і записує гравця. Повертає (ok, текст)."""
+    if not get_hryak(user.id, chat_id):
+        return False, "Спочатку отримай хряка: /grow"
+    taken, _left = _db.take_items(user.id, chat_id, 'energy', 1)
+    if not taken:
+        return False, "Потрібен 1 ⚡ енергетик (/shop)."
+    name = f"@{user.username}" if user.username else (user.first_name or str(user.id))
+    n = _db.race_join(chat_id, race_id, user.id, name, RACE_MAX)
+    if n is None:
+        add_to_inventory(user.id, chat_id, 'energy', 1)
+        return False, "Запис закрито, ти вже в перегонах або місць немає."
+    return True, f"Ти в перегонах! Учасників: {n}"
+
+
+@bot.message_handler(commands=['race'])
+def race_cmd(message):
+    try:
+        if message.chat.type not in ('group', 'supergroup'):
+            bot.reply_to(message, "🏁 Перегони працюють у групі.")
+            return
+        chat_id = message.chat.id
+        cur = _db.race_get(chat_id)
+        if cur and cur[1] != 'done':
+            alive = any(t.name == f"race-{chat_id}" and t.is_alive() for t in threading.enumerate())
+            if alive:
+                bot.reply_to(message, "🏁 Перегони вже йдуть у цьому чаті.")
+                return
+            # перегони обірвались перезапуском бота: повертаємо енергетики
+            if _db.race_set_status(chat_id, cur[0], 'done', from_status=cur[1]):
+                _race_refund(chat_id, cur[2])
+        now = int(time.time())
+        ok, left = _db.claim_cooldown(0, chat_id, 'race', RACE_COOLDOWN, now)
+        if not ok:
+            bot.reply_to(message, f"⏳ Наступні перегони в цьому чаті через {left // 60 + 1} хв")
+            return
+        race_id = int(time.time() * 1000)
+        if not _db.race_open(chat_id, race_id):
+            _db.release_cooldown(0, chat_id, 'race', now)
+            bot.reply_to(message, "🏁 Перегони вже йдуть у цьому чаті.")
+            return
+        joined, note = _race_try_join(chat_id, race_id, message.from_user)
+        text = (f"🏁 **Перегони хряків!**\n\nВхід: 1 ⚡ енергетик. Переможець забирає всі енергетики.\n"
+                f"Запис на перегони: {RACE_JOIN_SECONDS} с, від 2 до {RACE_MAX} учасників.")
+        if joined:
+            text += f"\n\n{no_translate(escape_markdown(_db.race_get(chat_id)[2][0][1]))} уже на старті."
+        else:
+            text += f"\n\n{note}"
+        msg = bot.reply_to(message, text, parse_mode="Markdown", reply_markup=_race_join_markup(race_id))
+        threading.Thread(target=_race_run, args=(chat_id, race_id, getattr(msg, 'message_id', 0)),
+                         name=f"race-{chat_id}", daemon=True).start()
+    except Exception as e:
+        logger.error(f"❌ /race: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося почати перегони.")
+
+
+@bot.callback_query_handler(func=lambda call: (call.data or '').startswith('race_join_'))
+def race_join_cb(call):
+    try:
+        race_id = int(call.data.rsplit('_', 1)[1])
+        ok, note = _race_try_join(call.message.chat.id, race_id, call.from_user)
+        bot.answer_callback_query(call.id, ("✅ " if ok else "❌ ") + note)
+    except Exception as e:
+        logger.error(f"❌ race join: {e}", exc_info=True)
+        try:
+            bot.answer_callback_query(call.id)
+        except Exception:
+            pass
+
+
+def _race_run(chat_id, race_id, msg_id):
+    try:
+        time.sleep(RACE_JOIN_SECONDS)
+        if not _db.race_set_status(chat_id, race_id, 'run', from_status='join'):
+            return
+        cur = _db.race_get(chat_id)
+        players = cur[2] if cur else []
+        if len(players) < 2:
+            _db.race_set_status(chat_id, race_id, 'done')
+            _race_refund(chat_id, players)
+            bot.send_message(chat_id, "🏁 Замало учасників, перегони скасовано. Енергетики повернуто.")
+            return
+        track = 12
+        pos = {int(u): 0 for u, _n in players}
+        names = {int(u): n for u, n in players}
+        winner = None
+        lap_msg = None
+        for _lap in range(8):
+            for u in pos:
+                pos[u] = min(track, pos[u] + random.randint(0, 3))
+            leaders = [u for u in pos if pos[u] >= track]
+            lines = [f"{'🏁' if pos[u] >= track else '🐖'} " + "·" * pos[u] + "🐷" + "·" * (track - pos[u]) +
+                     f" {no_translate(names[u])}" for u in pos]
+            text = "🏁 Перегони!\n\n" + "\n".join(lines)
+            try:
+                if lap_msg is None:
+                    lap_msg = bot.send_message(chat_id, text)
+                else:
+                    bot.edit_message_text(text, chat_id, getattr(lap_msg, 'message_id', 0))
+            except Exception:
+                pass
+            if leaders:
+                winner = random.choice(leaders)
+                break
+            time.sleep(2)
+        if winner is None:
+            winner = max(pos, key=lambda u: (pos[u], random.random()))
+        pot = len(players)
+        add_to_inventory(winner, chat_id, 'energy', pot)
+        _db.race_set_status(chat_id, race_id, 'done')
+        bot.send_message(chat_id, f"🏆 Переможець перегонів: {no_translate(names[winner])}. Нагорода: ⚡ енергетики ×{pot}")
+    except Exception as e:
+        logger.error(f"❌ race {chat_id}: {e}", exc_info=True)
+        try:
+            cur = _db.race_get(chat_id)
+            if cur and cur[0] == race_id and _db.race_set_status(chat_id, race_id, 'done', from_status=cur[1]):
+                _race_refund(chat_id, cur[2])
         except Exception:
             pass
 
@@ -16035,7 +16307,7 @@ logger.info("📦 Handler'и зареєстровано в bot.py")
 # ФОНОВІ ЗАДАЧІ (війни гільдій, новорічний івент)
 # ============================================
 import backup as _backup
-BACKGROUND_JOBS = [end_wars_job, ny_gift_job, _backup.backup_job]  # викликаються раз на 10 хвилин
+BACKGROUND_JOBS = [end_wars_job, ny_gift_job, _backup.backup_job, season_job]  # викликаються раз на 10 хвилин
 
 
 def start_background_jobs():
