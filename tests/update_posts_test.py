@@ -59,13 +59,16 @@ check(len({u['id'] for u in up.UPDATES}) == len(up.UPDATES), 'id постів н
 
 bot = FakeBot()
 res = up.publish_pending(bot)
+TEST_CHATS = {-100, -200, -300, -400, -500, 55}
+bot.calls = [c for c in bot.calls if c[1] in TEST_CHATS]  # інші групи в базі (від smoke-тесту) не рахуємо
+others = res[0] - len(bot.calls) if res else 0
 sent_to = [c[1] for c in bot.calls]
-check(res is not None and res[0] == 2, f'пост дійшов у 2 групи: {res}')
+check(res is not None and len(bot.calls) == 2, f'пост дійшов у 2 тестові групи: {res}')
 check(sorted(sent_to) == [-400, -100], f'отримали -100 і -400: {sent_to}')
 check(all(c[0] == 'animation' and c[3] == upd['text'] for c in bot.calls), 'кожен пост: гіфка свині з підписом')
 check(-300 not in up.known_chats(), 'чат, звідки вигнали під час розсилки, позначено')
 st = up.status(upd['id'])
-check(st and st[2] == 2, f'у базі записано, скільки чатів отримали: {st}')
+check(st and st[2] == 2 + others, f'у базі записано, скільки чатів отримали: {st}')
 
 bot2 = FakeBot()
 check(up.publish_pending(bot2) is None and not bot2.calls, 'повторний старт бота нічого не шле')
@@ -75,6 +78,7 @@ up.UPDATES.append({'id': 'test-next', 'gif': 'OKCUZ2z8KTzAojODMa', 'text': '🐷
 up.UPDATES.append({'id': 'test-next-2', 'gif': 'OKCUZ2z8KTzAojODMa', 'text': '🐷 Тест 2'})
 bot3 = FakeBot(fail_gif=True)
 up.publish_pending(bot3)
+bot3.calls = [c for c in bot3.calls if c[1] in TEST_CHATS]
 texts = {c[3] for c in bot3.calls}
 check(texts == {'🐷 Тест 2'}, f'після збою приходить лише найновіший пост: {texts}')
 check(up.status('test-next')[3] is True, 'пропущений пост позначено як skipped')
