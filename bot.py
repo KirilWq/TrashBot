@@ -289,6 +289,7 @@ import feed_events
 import visuals
 import referrals
 import upgrades
+import update_posts
 from db import get_weight_history, get_pig_rank
 import db as _db
 
@@ -5348,6 +5349,11 @@ def _race_run(chat_id, race_id, msg_id):
 @bot.my_chat_member_handler()
 def on_chat_member_update(message):
     """Привітання коли бота додають в новий чат"""
+    try:  # 📣 список груп для постів про оновлення
+        update_posts.record_chat(message.chat.id, message.new_chat_member.status in ('member', 'administrator', 'creator'),
+                                 getattr(message.chat, 'title', None))
+    except Exception as e:
+        logger.warning(f"⚠️ bot_chats: {e}")
     if message.new_chat_member.status in ['member', 'administrator', 'creator']:
         chat_id = message.chat.id
         # Очищаємо кеш для цього чату
@@ -14908,6 +14914,34 @@ def admin_add_item(message):
         bot.reply_to(message, f"❌ Помилка: {e}")
 
 
+@bot.message_handler(commands=['updatepost'])
+def updatepost_cmd(message):
+    """Адмін бота: як виглядає найновіший пост про оновлення і скільки чатів його отримали."""
+    try:
+        if not is_admin(message.from_user.id):
+            bot.reply_to(message, "❌ Лише для адміна бота.")
+            return
+        upd = update_posts.latest()
+        if not upd:
+            bot.reply_to(message, "📣 Постів про оновлення ще нема. Додай запис у UPDATES в update_posts.py")
+            return
+        update_posts.send_post(bot, message.chat.id, upd)
+        update_posts.init_tables()
+        st = update_posts.status(upd['id'])
+        chats = update_posts.known_chats()
+        if not st:
+            info = f"📣 Це попередній перегляд. Після деплою пост піде в групи: {len(chats)}."
+        else:
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            when = datetime.fromtimestamp(st[0] or 0, ZoneInfo('Europe/Kiev')).strftime('%d.%m %H:%M')
+            info = f"📣 Цей пост уже пішов: {when}. Отримали груп: {st[2] or 0}/{st[1] or 0}."
+        bot.send_message(message.chat.id, info + f"\nId: {no_translate(upd['id'])}")
+    except Exception as e:
+        logger.error(f"❌ /updatepost: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вийшло показати пост. Глянь логи.")
+
+
 @bot.message_handler(commands=['economy'])
 def economy_cmd(message):
     """Звіт для адміна бота: звідки монети приходять і куди йдуть."""
@@ -15438,6 +15472,8 @@ def run_bot_with_retry():
     """Запускає бота з автоматичним перезапуском при помилках"""
     # 🐷 Свинячі гіфки: перевірка джерел і щоденна свиня
     pigs.start(bot, _pig_translate)
+    # 📣 Пост про свіже оновлення в усі групи (раз на оновлення, див. update_posts.py)
+    update_posts.start(bot)
     Thread(target=visuals.warmup, daemon=True).start()  # 🖼 прогрів картинок + час малювання в лог
 
     # 🔔 Нагадування про годування хряка

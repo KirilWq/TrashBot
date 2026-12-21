@@ -44,3 +44,7 @@ jobs:
           BOT_TOKEN: '123456:FAKE'
           PORT: '18081'
         run: timeout 300 python tests/stars_test.py .
+      - name: Update posts
+        env:
+          DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
+        run: timeout 120 python tests/update_posts_test.py .

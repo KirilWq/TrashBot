@@ -3225,5 +3225,10 @@
 "Монети в цей чат, більше з кожним рівнем (+50% вигоди)": "Coins to this chat, more with every level (+50% value)",
 "Монети в цей чат, більше з кожним рівнем": "Coins to this chat, more with every level",
 "📈 Твій рівень:": "📈 Your level:",
-"+5% монет за кожен рівень": "+5% coins for every level"
+"+5% монет за кожен рівень": "+5% coins for every level",
+"Постів про оновлення ще нема. Додай запис у UPDATES в update_posts.py": "No update posts yet. Add an entry to UPDATES in update_posts.py",
+"Це попередній перегляд. Після деплою пост піде в групи": "This is a preview. After the deploy the post goes to groups",
+"Цей пост уже пішов": "This post already went out",
+"Отримали груп": "Groups that got it",
+"Не вийшло показати пост. Глянь логи.": "Couldn't show the post. Check the logs."
 }

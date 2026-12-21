@@ -1,0 +1,195 @@
+"""
+📣 Пости про оновлення бота.
+
+Як це працює:
+- Кожне оновлення, яке гравці помітять, додає в кінець UPDATES один запис:
+  id (новий, ніколи не міняється), gif (id гіфки свині з GIPHY під настрій поста)
+  і text (короткий живий переказ змін за правилами text-style.md, до 1000 символів).
+- Після деплою, коли бот стартує, він бере НАЙНОВІШИЙ запис. Якщо в таблиці
+  update_posts його ще нема, бот один раз розсилає пост у всі групи, де він є:
+  гіфка свині з підписом. Старіші записи без поста просто позначаються, щоб після
+  збою не прилетіло кілька постів підряд.
+- Перезапуск бота (Render засинає й прокидається) нічого не шле повторно: запис
+  у базі вже є. Дві копії під час деплою теж не задублюють пост: запис займає
+  одна вставка в базу.
+- Чат, де адмін вимкнув «📣 Повідомлення бота в чат» у /settings, пост не отримує.
+- UPDATE_POSTS=0 у змінних середовища вимикає розсилку.
+
+Адмін бота: /updatepost показує в поточному чаті, як виглядатиме найновіший пост,
+і скільки чатів отримали його.
+"""
+import logging
+import os
+import threading
+import time
+
+import db as _db
+
+logger = logging.getLogger(__name__)
+
+START_DELAY = 120     # стара копія бота встигає вимкнутись, гіфки встигають перевіритись
+SEND_PAUSE = 1.0      # пауза між чатами, щоб не впертися в ліміти Telegram
+CAPTION_MAX = 1024    # ліміт Telegram на підпис до гіфки
+
+# Від старих до нових. Новий запис додається в кінець.
+UPDATES = [
+    {
+        'id': '2026-12-21-four-updates',
+        'gif': 'OKCUZ2z8KTzAojODMa',  # свиня танцює на дискотеці
+        'text': (
+            "🐷 У свинарнику оновлення, і їх назбиралось одразу чотири.\n\n"
+            "Енергетики можна жерти пачкою: /feed 10 або /feed всі, а під /feed є кнопки ×5, ×10 і ×25. "
+            "У веб-застосунку так само. За кожен рівень після 12-го тепер дають 300 монет, бо хряка вже качали безкінечно.\n\n"
+            "Нових команд купа. /today раз на день обирає героя й лоха чату, /week дає цілі на тиждень, "
+            "а в /race хряки біжать наввипередки, на кону енергетики. Є ще /quizparty, сезон чату в /season "
+            "і /addphrase, де можна запропонувати свою фразу для /insult чи /roast. "
+            "З 7 по 15 лютого чекає День закоханих хряків.\n\n"
+            "Бот заговорив по-людськи. Якщо щось не вийшло, він тепер пише, що робити далі.\n\n"
+            "І /stars: донат зірками Telegram. Там монети, енергетики, чотири скіни, яких за монети не купиш, "
+            "і значок біля імені. Що вищий рівень, то більша пачка монет.\n\n"
+            "Усе інше в /help"
+        ),
+    },
+]
+
+
+def latest():
+    return UPDATES[-1] if UPDATES else None
+
+
+# ---------------- База ----------------
+
+def init_tables():
+    _db._q('''CREATE TABLE IF NOT EXISTS update_posts (
+        update_id TEXT PRIMARY KEY,
+        posted_at BIGINT,
+        chats_total INTEGER DEFAULT 0,
+        chats_sent INTEGER DEFAULT 0,
+        skipped BOOLEAN DEFAULT FALSE
+    )''')
+    _db._q('''CREATE TABLE IF NOT EXISTS bot_chats (
+        chat_id BIGINT PRIMARY KEY,
+        active BOOLEAN DEFAULT TRUE,
+        title TEXT,
+        updated_at BIGINT
+    )''')
+
+
+def record_chat(chat_id, active, title=None):
+    """Бота додали в групу (active=True) або вигнали з неї (False)."""
+    try:
+        chat_id = int(chat_id)
+    except (TypeError, ValueError):
+        return
+    if chat_id >= 0:
+        return
+    _db._q('''INSERT INTO bot_chats (chat_id, active, title, updated_at) VALUES (%s, %s, %s, %s)
+              ON CONFLICT (chat_id) DO UPDATE SET active = EXCLUDED.active,
+                  title = COALESCE(EXCLUDED.title, bot_chats.title), updated_at = EXCLUDED.updated_at''',
+           (chat_id, bool(active), (title or '')[:200] or None, int(time.time())))
+
+
+# Таблиці, де лишаються сліди груп: хряки, лічильник повідомлень, щоденна свиня, /settings
+_CHAT_SOURCES = (
+    'SELECT chat_id FROM hryaky WHERE chat_id < 0',
+    'SELECT chat_id FROM stats WHERE chat_id < 0',
+    'SELECT chat_id FROM pig_daily WHERE chat_id < 0',
+    'SELECT chat_id FROM chat_settings WHERE chat_id < 0',
+    'SELECT chat_id FROM bot_chats WHERE active',
+)
+
+
+def known_chats():
+    """Усі групи, де є бот: з даних гри плюс таблиця bot_chats, мінус ті, звідки його вигнали."""
+    chats = set()
+    for sql in _CHAT_SOURCES:
+        rows = _db._q(sql, fetch='all') or []
+        chats.update(int(r[0]) for r in rows if r and r[0] is not None)
+    gone = _db._q('SELECT chat_id FROM bot_chats WHERE NOT active', fetch='all') or []
+    chats -= {int(r[0]) for r in gone}
+    return sorted(chats)
+
+
+def _claim(update_id, skipped=False):
+    """Займає запис. True лише для тієї копії бота, яка вставила рядок першою."""
+    row = _db._q('''INSERT INTO update_posts (update_id, posted_at, skipped) VALUES (%s, %s, %s)
+                    ON CONFLICT (update_id) DO NOTHING RETURNING update_id''',
+                 (update_id, int(time.time()), bool(skipped)), fetch='one')
+    return bool(row)
+
+
+def status(update_id):
+    return _db._q('SELECT posted_at, chats_total, chats_sent, skipped FROM update_posts WHERE update_id = %s',
+                  (update_id,), fetch='one')
+
+
+# ---------------- Відправка ----------------
+
+def _is_gone(err):
+    text = str(err).lower()
+    return any(s in text for s in ('bot was kicked', 'bot is not a member', 'chat not found',
+                                   'group chat was upgraded', 'bot was blocked', 'chat_write_forbidden'))
+
+
+def send_post(bot, chat_id, upd):
+    """Гіфка свині з підписом. Якщо гіфка не пройшла, будь-яка інша свиня, а потім просто текст."""
+    import pigs
+    text = upd['text'][:CAPTION_MAX]
+    gid = upd.get('gif')
+    if gid:
+        for url in pigs._giphy_urls(gid):
+            try:
+                bot.send_animation(chat_id, url, caption=text)
+                return True
+            except Exception as e:
+                if _is_gone(e) or pigs._is_chat_problem(e):
+                    raise
+                logger.info(f"📣 Гіфка {gid} не пройшла в {chat_id}: {str(e)[:120]}")
+    if pigs.send_random(bot, chat_id, kind='giphy', caption=text):
+        return True
+    bot.send_message(chat_id, text)
+    return True
+
+
+def publish_pending(bot):
+    """Розсилає найновіший пост, якщо його ще не було. Повертає (надіслано, усього) або None."""
+    upd = latest()
+    if not upd:
+        return None
+    init_tables()
+    for old in UPDATES[:-1]:
+        _claim(old['id'], skipped=True)
+    if not _claim(upd['id']):
+        return None
+    chats = known_chats()
+    sent = 0
+    for chat_id in chats:
+        try:
+            if not _db.chat_setting(chat_id, 'autoposts'):
+                continue
+            send_post(bot, chat_id, upd)
+            sent += 1
+        except Exception as e:
+            logger.warning(f"⚠️ Пост про оновлення не дійшов у {chat_id}: {str(e)[:150]}")
+            if _is_gone(e):
+                record_chat(chat_id, False)
+        time.sleep(SEND_PAUSE)
+    _db._q('UPDATE update_posts SET chats_total = %s, chats_sent = %s WHERE update_id = %s',
+           (len(chats), sent, upd['id']))
+    logger.info(f"📣 Пост про оновлення {upd['id']}: {sent} з {len(chats)} чатів")
+    return sent, len(chats)
+
+
+def start(bot, delay=START_DELAY):
+    if os.environ.get('UPDATE_POSTS', '1') == '0':
+        logger.info("📣 Пости про оновлення вимкнено (UPDATE_POSTS=0)")
+        return
+
+    def run():
+        time.sleep(delay)
+        try:
+            publish_pending(bot)
+        except Exception as e:
+            logger.error(f"❌ Пост про оновлення: {e}", exc_info=True)
+
+    threading.Thread(target=run, daemon=True, name='update-post').start()
