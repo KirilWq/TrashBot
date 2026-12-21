@@ -1037,6 +1037,8 @@ def skin_price_text(skin):
     if skin.get('rarity') == STARS_ONLY_RARITY:
         return "лише за зірки ⭐ (/stars)"
     return f"{skin['price']} монет"
+
+
 hryaky_data = {}  # Порожній словник — дані завантажуються з БД при старті
 
 def save_hryak(hryak):

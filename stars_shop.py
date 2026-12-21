@@ -544,7 +544,7 @@ def category_view(cat, user_id, chat_id):
         if p['cat'] != cat or p['id'] == 'tip':
             continue
         have = owned(p, user_id, chat_id)
-        lines.append(f"<b>{html.escape(p['title'])}</b> — {_fmt_stars(p['stars'])}" + (" ✅" if have else ""))
+        lines.append(f"<b>{html.escape(p['title'])}</b>: {_fmt_stars(p['stars'])}" + (" ✅" if have else ""))
         for e in product_effects(p, level):
             lines.append(f"   {html.escape(e)}")
         if not have:
