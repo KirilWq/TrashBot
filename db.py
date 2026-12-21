@@ -1020,6 +1020,12 @@ def init_db():
             SELECT '🐰 Великодній Івент', 'easter', %s, %s, TRUE, 80, 40, 'Знайди 20 великодніх яєць!'
             WHERE NOT EXISTS (SELECT 1 FROM seasonal_events WHERE name = '🐰 Великодній Івент')
         ''', seasonal_window('easter', now))  # Великдень: тиждень до і тиждень після
+
+        cursor.execute('''
+            INSERT INTO seasonal_events (name, event_type, start_date, end_date, is_active, special_reward_coins, special_reward_xp, description)
+            SELECT '💘 День закоханих хряків', 'valentine', %s, %s, TRUE, 100, 50, 'Збери 14 сердечок і отримай скін «Купідон»!'
+            WHERE NOT EXISTS (SELECT 1 FROM seasonal_events WHERE event_type = 'valentine')
+        ''', seasonal_window('valentine', now))  # День закоханих: 7–15 лютого
         
         logger.info("✅ Сезонні івенти додано")
 
@@ -5110,6 +5116,8 @@ def seasonal_window_for_year(event_type, year):
         return _kyiv_ts(year, 12, 1), _kyiv_ts(year + 1, 1, 15)
     if event_type == 'halloween':
         return _kyiv_ts(year, 10, 24), _kyiv_ts(year, 11, 2)
+    if event_type == 'valentine':
+        return _kyiv_ts(year, 2, 7), _kyiv_ts(year, 2, 16)  # 7–15 лютого
     return None
 
 
@@ -8051,6 +8059,7 @@ def ensure_big_update_tables():
         for skin in (
             ('santa_hog', '🎅 Дід Хряк', 'Лише за новорічний івент: 50 сніжинок', 0, 'event', 'coin_bonus', 10, '🎅'),
             ('snow_boar', '☃️ Сніговий кабан', 'Лише за новорічний івент: 100 сніжинок', 0, 'event', 'all_bonus', 15, '☃️'),
+            ('cupid_hog', '💘 Купідон', 'Лише за День закоханих: 14 сердечок', 0, 'event', 'luck_bonus', 10, '💘'),
         ):
             cursor.execute('''
                 INSERT INTO skins (name, display_name, description, price, rarity, bonus_type, bonus_value, icon)
@@ -9001,3 +9010,52 @@ def chat_week_get(chat_id):
     row = _q('SELECT kg, done FROM chat_week WHERE chat_id = %s AND week = %s',
              (chat_id, _week_key()), fetch='one')
     return (int(row[0]), bool(row[1])) if row else (0, False)
+
+
+
+# ---------- 🧠 /quizparty: вікторина на весь чат (стан у базі) ----------
+
+def _ensure_quiz_party():
+    _ensure('quiz_party', '''CREATE TABLE IF NOT EXISTS quiz_party (
+        chat_id BIGINT PRIMARY KEY, round_id BIGINT NOT NULL, q_index INTEGER DEFAULT 0,
+        question_id INTEGER, answered_by BIGINT, active BOOLEAN DEFAULT TRUE, updated_at BIGINT)''')
+
+
+def quiz_party_start(chat_id, round_id, stale_after=600):
+    """Починає раунд, якщо в чаті немає живого. True, якщо почали."""
+    _ensure_quiz_party()
+    now = int(time.time())
+    row = _q('''INSERT INTO quiz_party (chat_id, round_id, q_index, question_id, answered_by, active, updated_at)
+                 VALUES (%s, %s, 0, NULL, NULL, TRUE, %s)
+                 ON CONFLICT (chat_id) DO UPDATE SET round_id = EXCLUDED.round_id, q_index = 0, question_id = NULL,
+                     answered_by = NULL, active = TRUE, updated_at = EXCLUDED.updated_at
+                 WHERE NOT quiz_party.active OR quiz_party.updated_at < %s
+                 RETURNING round_id''', (chat_id, round_id, now, now - stale_after), fetch='one')
+    return bool(row)
+
+
+def quiz_party_set_question(chat_id, round_id, q_index, question_id):
+    _q('''UPDATE quiz_party SET q_index = %s, question_id = %s, answered_by = NULL, updated_at = %s
+          WHERE chat_id = %s AND round_id = %s AND active''',
+       (q_index, question_id, int(time.time()), chat_id, round_id))
+
+
+def quiz_party_answer(chat_id, round_id, q_index, user_id):
+    """Перша правильна відповідь на питання. True лише для одного гравця."""
+    _ensure_quiz_party()
+    n = _q('''UPDATE quiz_party SET answered_by = %s, updated_at = %s
+              WHERE chat_id = %s AND round_id = %s AND q_index = %s AND active AND answered_by IS NULL''',
+           (user_id, int(time.time()), chat_id, round_id, q_index), fetch='rowcount')
+    return bool(n)
+
+
+def quiz_party_state(chat_id):
+    """(round_id, q_index, answered_by, active) або None."""
+    _ensure_quiz_party()
+    return _q('SELECT round_id, q_index, answered_by, active FROM quiz_party WHERE chat_id = %s',
+              (chat_id,), fetch='one')
+
+
+def quiz_party_end(chat_id, round_id):
+    _q('UPDATE quiz_party SET active = FALSE, updated_at = %s WHERE chat_id = %s AND round_id = %s',
+       (int(time.time()), chat_id, round_id))

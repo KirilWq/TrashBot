@@ -4553,6 +4553,30 @@ LOSER_REASONS = [
     "бо він заслужив, і ніхто не сперечається",
 ]
 
+# Валентинки (/valentine)
+VALENTINES = [
+    "ти мені подобаєшся більше, ніж хряку подобається корито",
+    "без тебе цей чат — як борщ без сала",
+    "ти — мій улюблений скін",
+    "ти краща за повний заряд батареї",
+    "я б віддав тобі останній енергетик",
+    "з тобою навіть понеділок — свято",
+    "ти моя легендарна знахідка",
+    "якби ти був босом, я б бив тебе лише ніжно",
+    "ти мій джекпот без рулетки",
+    "моє серце набирає вагу, коли ти пишеш у чат",
+    "ти найкращий, що траплялося в цьому свинарнику",
+    "хрю-хрю, що означає: ти мені дуже подобаєшся",
+    "ти як Wi-Fi: я завжди шукаю тебе поруч",
+    "ти — причина, чому я не вийшов з чату",
+    "давай разом годувати хряків до старості",
+    "ти мій щоденний бонус",
+    "моє серце б'ється, як крит у дуелі",
+    "ти рідкісніша за підкову в магазині",
+    "ти бісиш, але я тебе люблю",
+    "будь моїм валентином, бо інших варіантів я не розглядаю",
+]
+
 _recent_picks = {}
 
 
@@ -4936,6 +4960,7 @@ HELP_SECTIONS = [
         ('today', "Герой і лох дня"), ('titles', "Титули чату за весь час"),
         ('hallofshame', "Хто найчастіше в /top"), ('week', "Тижнева мета з нагородами"),
         ('chatquest', "Спільний квест чату на тиждень"),
+        ('valentine', "Валентинка людині (у лютому дає сердечка)"), ('quizparty', "Вікторина на весь чат"),
     ]),
     ('chat', "📊 Чат і адміни", [
         ('top', "Рейтинг чату"), ('stats', "Статистика чату"),
@@ -5739,6 +5764,168 @@ def titles_cmd(message):
     except Exception as e:
         logger.error(f"❌ /titles: {e}", exc_info=True)
         bot.reply_to(message, "❌ Не вдалося показати титули.")
+
+
+@bot.message_handler(commands=['valentine'])
+def valentine_cmd(message):
+    try:
+        sender = message.from_user
+        sender_name = f"@{sender.username}" if sender.username else (sender.first_name or "хтось")
+        target_id, target = None, None
+        if message.reply_to_message and message.reply_to_message.from_user:
+            t = message.reply_to_message.from_user
+            target_id = t.id
+            target = f"@{t.username}" if t.username else (t.first_name or "")
+        else:
+            for word in (message.text or '').split()[1:]:
+                if word.startswith('@') and len(word) > 1:
+                    target = word.split('?')[0].split(',')[0].split('!')[0]
+                    break
+        if not target:
+            bot.reply_to(message, "💌 Кому валентинку? Відповідай на повідомлення людини або напиши /valentine @нік")
+            return
+        if target_id == sender.id or (sender.username and target.lower() == f"@{sender.username}".lower()):
+            bot.reply_to(message, "💌 Собі валентинку не можна. Хоча ти заслуговуєш.")
+            return
+        phrase = pick_fresh(message.chat.id, 'valentine', VALENTINES)
+        text = f"💌 Валентинка від {no_translate(sender_name)} → {no_translate(target)}:\n{phrase} 💘"
+        if valentine_event():
+            key = f"val_{target_id or target.lower()}"[:60]
+            ok, _left = _db.claim_cooldown(sender.id, message.chat.id, key, 86400)
+            if ok:
+                add_event_progress(sender.id, message.chat.id, 'valentine', 1)
+                text += "\n\n💘 Сердечко до івенту: +1"
+        bot.reply_to(message, text)
+    except Exception as e:
+        logger.error(f"❌ /valentine: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося надіслати валентинку.")
+
+
+QP_QUESTIONS = 5
+QP_SECONDS = 20
+QP_COINS = 20
+QP_COOLDOWN = 3600
+_qp_correct = {}   # (chat_id, round_id, q_index) -> індекс правильної відповіді
+_qp_wrong = {}     # (chat_id, round_id, q_index) -> {user_id}
+_qp_names = {}     # (chat_id, round_id, user_id) -> ім'я
+
+
+@bot.message_handler(commands=['quizparty'])
+def quizparty_cmd(message):
+    try:
+        if message.chat.type not in ('group', 'supergroup'):
+            bot.reply_to(message, "🧠 Вікторина чату працює в групі.")
+            return
+        chat_id = message.chat.id
+        st = _db.quiz_party_state(chat_id)
+        if st and st[3]:
+            if any(t.name == f"quizparty-{chat_id}" and t.is_alive() for t in threading.enumerate()):
+                bot.reply_to(message, "🧠 Вікторина вже йде в цьому чаті.")
+                return
+            _db.quiz_party_end(chat_id, st[0])  # раунд обірвався перезапуском бота
+        now = int(time.time())
+        ok, left = _db.claim_cooldown(0, chat_id, 'quizparty', QP_COOLDOWN, now)
+        if not ok:
+            bot.reply_to(message, f"⏳ Наступна вікторина в цьому чаті через {left // 60 + 1} хв")
+            return
+        round_id = int(time.time() * 1000)
+        if not _db.quiz_party_start(chat_id, round_id):
+            _db.release_cooldown(0, chat_id, 'quizparty', now)
+            bot.reply_to(message, "🧠 Вікторина вже йде в цьому чаті.")
+            return
+        offset, qs = QUIZ_SETS.get(i18n.current_lang(), QUIZ_SETS['uk'])
+        picks = random.sample(range(len(qs)), min(QP_QUESTIONS, len(qs)))
+        bot.reply_to(message, f"🧠 Вікторина чату! {len(picks)} питань, на кожне {QP_SECONDS} секунд. "
+                              f"Хто перший відповість правильно, отримає {QP_COINS} монет.")
+        threading.Thread(target=_quizparty_run, args=(chat_id, round_id, picks, qs, offset),
+                         name=f"quizparty-{chat_id}", daemon=True).start()
+    except Exception as e:
+        logger.error(f"❌ /quizparty: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося почати вікторину.")
+
+
+def _quizparty_run(chat_id, round_id, picks, qs, offset):
+    scores = {}
+    try:
+        for qi, idx in enumerate(picks):
+            q = qs[idx]
+            key = (chat_id, round_id, qi)
+            _qp_correct[key] = int(q['correct'])
+            _db.quiz_party_set_question(chat_id, round_id, qi, offset + idx)
+            markup = types.InlineKeyboardMarkup(row_width=1)
+            for oi, opt in enumerate(q['options']):
+                markup.add(types.InlineKeyboardButton(no_translate(str(opt)), callback_data=f"qp_{round_id}_{qi}_{oi}"))
+            text = f"🧠 Питання {qi + 1}/{len(picks)}\n\n{no_translate(q['question'])}"
+            msg = bot.send_message(chat_id, text, reply_markup=markup)
+            winner = None
+            deadline = time.time() + QP_SECONDS
+            while time.time() < deadline:
+                time.sleep(1)
+                st = _db.quiz_party_state(chat_id)
+                if not st or st[0] != round_id or not st[3]:
+                    return
+                if st[1] == qi and st[2]:
+                    winner = int(st[2])
+                    break
+            correct = no_translate(str(q['options'][q['correct']]))
+            if winner:
+                scores[winner] = scores.get(winner, 0) + 1
+                name = no_translate(_qp_names.get((chat_id, round_id, winner), str(winner)))
+                result = f"✅ Правильно відповів {name}: {correct}"
+            else:
+                result = f"⌛ Ніхто не встиг. Правильна відповідь: {correct}"
+            try:
+                bot.edit_message_text(text + "\n\n" + result, chat_id, getattr(msg, 'message_id', 0))
+            except Exception:
+                bot.send_message(chat_id, result)
+            _qp_correct.pop(key, None)
+            _qp_wrong.pop(key, None)
+            time.sleep(2)
+        if scores:
+            lines = [f"{no_translate(_qp_names.get((chat_id, round_id, u), str(u)))}: {n} × {QP_COINS} монет"
+                     for u, n in sorted(scores.items(), key=lambda x: -x[1])]
+            bot.send_message(chat_id, "🏁 Вікторину закінчено!\n\n" + "\n".join(lines))
+        else:
+            bot.send_message(chat_id, "🏁 Вікторину закінчено! Ніхто не відповів правильно.")
+    except Exception as e:
+        logger.error(f"❌ quizparty {chat_id}: {e}", exc_info=True)
+    finally:
+        _db.quiz_party_end(chat_id, round_id)
+        for k in [k for k in _qp_names if k[0] == chat_id and k[1] == round_id]:
+            _qp_names.pop(k, None)
+
+
+@bot.callback_query_handler(func=lambda call: (call.data or '').startswith('qp_'))
+def quizparty_answer(call):
+    try:
+        _p, rid, qi, oi = call.data.split('_')
+        chat_id, user_id = call.message.chat.id, call.from_user.id
+        key = (chat_id, int(rid), int(qi))
+        correct = _qp_correct.get(key)
+        if correct is None:
+            bot.answer_callback_query(call.id, "Це питання вже закрите.")
+            return
+        wrong = _qp_wrong.setdefault(key, set())
+        if user_id in wrong:
+            bot.answer_callback_query(call.id, "Ти вже відповідав на це питання.")
+            return
+        if int(oi) != correct:
+            wrong.add(user_id)
+            bot.answer_callback_query(call.id, "❌ Неправильно!")
+            return
+        if _db.quiz_party_answer(chat_id, int(rid), int(qi), user_id):
+            u = call.from_user
+            _qp_names[(chat_id, int(rid), user_id)] = f"@{u.username}" if u.username else (u.first_name or str(user_id))
+            add_coins(user_id, chat_id, QP_COINS, apply_skin_bonus=False)
+            bot.answer_callback_query(call.id, f"✅ Правильно! +{QP_COINS} монет")
+        else:
+            bot.answer_callback_query(call.id, "Це питання вже закрите.")
+    except Exception as e:
+        logger.error(f"❌ quizparty answer: {e}", exc_info=True)
+        try:
+            bot.answer_callback_query(call.id)
+        except Exception:
+            pass
 
 
 # Обробник додавання бота в чат
@@ -12990,6 +13177,8 @@ def claim_events_cmd(message):
             target = 10  # Збері 10 сніжинок
         elif 'halloween' in event['event_type']:
             target = 5  # Переможи 5 босів
+        elif 'valentine' in event['event_type']:
+            target = 14  # Збери 14 сердечок
 
         if progress['progress'] < target:
             bot.reply_to(message, f"❌ Івент ще не завершено! Твій прогрес: {progress['progress']}/{target}")
@@ -13001,11 +13190,18 @@ def claim_events_cmd(message):
             return
         add_coins(user_id, chat_id, event['special_reward_coins'])
         add_xp(user_id, chat_id, event['special_reward_xp'])
+        skin_line = ""
+        if event['event_type'] == 'valentine':
+            skin = get_skin_by_name('cupid_hog')
+            if skin:
+                for cid in ny_skin_chats(user_id, chat_id):
+                    buy_skin(user_id, cid, skin['id'])
+                skin_line = "\n💘 Нагорода: скін «Купідон»\nСкін одягнути: /equipskin cupid_hog"
 
         bot.reply_to(message, f"""🎉 **Нагороду отримано!**
 
 +{event['special_reward_coins']} монет
-+{event['special_reward_xp']} XP
++{event['special_reward_xp']} XP{skin_line}
 
 Дякуємо за участь в {event['name']}!""")
 
@@ -13554,6 +13750,24 @@ def end_wars_job():
         logger.info(f"🏁 Війна {war_id} завершена, переможець {winner_id}")
 
 
+def _event_aliases(event_type):
+    """Ті самі дії, що дають сніжинки новорічного івенту, у лютому дають сердечка Дня закоханих
+    (івенти не перетинаються в часі)."""
+    return {event_type, 'valentine'} if event_type == 'christmas' else {event_type}
+
+
+def valentine_event():
+    """Активний івент Дня закоханих або None."""
+    try:
+        now = int(time.time())
+        for event in get_all_events():
+            if event['event_type'] == 'valentine' and event['is_active'] and event['start_date'] <= now <= event['end_date']:
+                return event
+    except Exception as e:
+        logger.error(f"❌ valentine_event: {e}")
+    return None
+
+
 def add_event_progress(user_id, chat_id, event_type, progress_amount=1):
     """Додає прогрес до активних івентів типу"""
     try:
@@ -13563,7 +13777,7 @@ def add_event_progress(user_id, chat_id, event_type, progress_amount=1):
         for event in events:
             # Перевіряємо чи івент активний і відповідає типу
             if event['is_active'] and event['start_date'] <= now <= event['end_date']:
-                if event['event_type'] == event_type:
+                if event['event_type'] in _event_aliases(event_type):
                     # Додаємо прогрес
                     update_event_progress(user_id, event['id'], chat_id, progress_amount)
                     logger.info(f"✅ Додано прогрес до івенту {event['name']}: +{progress_amount}")
@@ -13579,7 +13793,7 @@ def check_event_random_drop(user_id, chat_id, event_type, action_name):
         
         for event in events:
             if event['is_active'] and event['start_date'] <= now <= event['end_date']:
-                if event['event_type'] == event_type:
+                if event['event_type'] in _event_aliases(event_type):
                     # 10% шанс знайти предмет івенту
                     if random.random() < 0.10:
                         # Додаємо бонусний прогрес
@@ -13593,6 +13807,15 @@ def check_event_random_drop(user_id, chat_id, event_type, action_name):
 
 Під час {action_name} ти помітив щось блискуче...
 Це виявився {item}!
+
++1 до прогресу івенту "{event['name']}"!""", parse_mode="Markdown")
+                        elif event['event_type'] == 'valentine':
+                            items = ['💘 Сердечко', '🌹 Троянду', '💌 Листівку', '🍫 Шоколадку']
+                            item = random.choice(items)
+                            bot.send_message(chat_id, f"""🎁 **ТИ ЗНАЙШОВ {item.upper()}!**
+
+Під час {action_name} ти помітив щось романтичне...
+Це виявилось {item}!
 
 +1 до прогресу івенту "{event['name']}"!""", parse_mode="Markdown")
                         elif event_type == 'christmas':
