@@ -8060,6 +8060,7 @@ def ensure_big_update_tables():
             ('santa_hog', '🎅 Дід Хряк', 'Лише за новорічний івент: 50 сніжинок', 0, 'event', 'coin_bonus', 10, '🎅'),
             ('snow_boar', '☃️ Сніговий кабан', 'Лише за новорічний івент: 100 сніжинок', 0, 'event', 'all_bonus', 15, '☃️'),
             ('cupid_hog', '💘 Купідон', 'Лише за День закоханих: 14 сердечок', 0, 'event', 'luck_bonus', 10, '💘'),
+            ('season_champ', '🏆 Чемпіон сезону', 'Лише за перше місце в сезоні чату', 0, 'event', 'xp_bonus', 10, '🏆'),
         ):
             cursor.execute('''
                 INSERT INTO skins (name, display_name, description, price, rarity, bonus_type, bonus_value, icon)
@@ -9059,3 +9060,162 @@ def quiz_party_state(chat_id):
 def quiz_party_end(chat_id, round_id):
     _q('UPDATE quiz_party SET active = FALSE, updated_at = %s WHERE chat_id = %s AND round_id = %s',
        (int(time.time()), chat_id, round_id))
+
+
+# ---------- ✍️ Фрази гравців (/addphrase) ----------
+
+def _ensure_custom_phrases():
+    _ensure('custom_phrases', '''CREATE TABLE IF NOT EXISTS custom_phrases (
+        id BIGSERIAL PRIMARY KEY, chat_id BIGINT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
+        author_id BIGINT, status TEXT DEFAULT 'pending', created_at BIGINT)''')
+
+
+def phrase_add(chat_id, kind, text, author_id, max_pending=5):
+    """Нова фраза на перевірку. Повертає id або None, якщо в автора вже max_pending на перевірці."""
+    _ensure_custom_phrases()
+    row = _q('''SELECT count(*) FROM custom_phrases WHERE chat_id = %s AND author_id = %s AND status = 'pending' ''',
+             (chat_id, author_id), fetch='one')
+    if row and row[0] >= max_pending:
+        return None
+    row = _q('''INSERT INTO custom_phrases (chat_id, kind, text, author_id, created_at)
+                VALUES (%s, %s, %s, %s, %s) RETURNING id''',
+             (chat_id, kind, text, author_id, int(time.time())), fetch='one')
+    return int(row[0]) if row else None
+
+
+def phrase_decide(phrase_id, chat_id, approve):
+    """Схвалити/відхилити фразу на перевірці. Повертає (kind, text) або None, якщо вже вирішено."""
+    _ensure_custom_phrases()
+    row = _q('''UPDATE custom_phrases SET status = %s WHERE id = %s AND chat_id = %s AND status = 'pending'
+                RETURNING kind, text''', ('ok' if approve else 'no', phrase_id, chat_id), fetch='one')
+    return (row[0], row[1]) if row else None
+
+
+def phrases_approved(chat_id):
+    """{kind: [text]} схвалених фраз чату."""
+    _ensure_custom_phrases()
+    rows = _q('''SELECT kind, text FROM custom_phrases WHERE chat_id = %s AND status = 'ok' ORDER BY id''',
+              (chat_id,), fetch='all') or []
+    out = {}
+    for kind, text in rows:
+        out.setdefault(kind, []).append(text)
+    return out
+
+
+# ---------- 🏆 Сезон чату (/season) ----------
+
+def _month_key(offset=0):
+    from datetime import datetime, timedelta
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo('Europe/Kiev'))
+    except Exception:
+        now = datetime.utcnow() + timedelta(hours=2)
+    y, m = now.year, now.month - offset
+    while m <= 0:
+        m += 12
+        y -= 1
+    return f"{y}-{m:02d}"
+
+
+def _ensure_season():
+    _ensure('season_points', '''CREATE TABLE IF NOT EXISTS season_points (
+        chat_id BIGINT NOT NULL, month TEXT NOT NULL, user_id BIGINT NOT NULL, name TEXT, kg BIGINT DEFAULT 0,
+        PRIMARY KEY (chat_id, month, user_id))''')
+    _ensure('season_rewarded', '''CREATE TABLE IF NOT EXISTS season_rewarded (
+        chat_id BIGINT NOT NULL, month TEXT NOT NULL, winner_id BIGINT, winner_name TEXT, kg BIGINT,
+        PRIMARY KEY (chat_id, month))''')
+
+
+def season_add(chat_id, user_id, name, kg):
+    _ensure_season()
+    _q('''INSERT INTO season_points (chat_id, month, user_id, name, kg) VALUES (%s, %s, %s, %s, %s)
+          ON CONFLICT (chat_id, month, user_id) DO UPDATE SET kg = season_points.kg + EXCLUDED.kg,
+              name = COALESCE(EXCLUDED.name, season_points.name)''',
+       (chat_id, _month_key(), user_id, name, int(kg)))
+
+
+def season_top(chat_id, month=None, limit=10):
+    _ensure_season()
+    rows = _q('''SELECT user_id, name, kg FROM season_points WHERE chat_id = %s AND month = %s
+                 ORDER BY kg DESC, user_id LIMIT %s''', (chat_id, month or _month_key(), limit), fetch='all') or []
+    return [(int(u), n or str(u), int(k)) for u, n, k in rows]
+
+
+def season_champion(chat_id, month):
+    _ensure_season()
+    row = _q('SELECT winner_id, winner_name, kg FROM season_rewarded WHERE chat_id = %s AND month = %s',
+             (chat_id, month), fetch='one')
+    return (int(row[0]), row[1], int(row[2])) if row and row[0] else None
+
+
+def season_close_month(month):
+    """Для кожного чату з очками за month, ще не нагородженого: записує переможця рівно один раз.
+    Повертає [(chat_id, winner_id, name, kg)] щойно закритих."""
+    _ensure_season()
+    rows = _q('''SELECT DISTINCT ON (p.chat_id) p.chat_id, p.user_id, p.name, p.kg FROM season_points p
+                 WHERE p.month = %s AND p.kg > 0
+                   AND NOT EXISTS (SELECT 1 FROM season_rewarded r WHERE r.chat_id = p.chat_id AND r.month = %s)
+                 ORDER BY p.chat_id, p.kg DESC, p.user_id''', (month, month), fetch='all') or []
+    done = []
+    for chat_id, uid, name, kg in rows:
+        n = _q('''INSERT INTO season_rewarded (chat_id, month, winner_id, winner_name, kg)
+                  VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING''',
+               (chat_id, month, uid, name, kg), fetch='rowcount')
+        if n:
+            done.append((int(chat_id), int(uid), name or str(uid), int(kg)))
+    return done
+
+
+# ---------- 🏁 Перегони хряків (/race) ----------
+
+def _ensure_races():
+    _ensure('races', '''CREATE TABLE IF NOT EXISTS races (
+        chat_id BIGINT PRIMARY KEY, race_id BIGINT NOT NULL, status TEXT NOT NULL,
+        players JSONB DEFAULT '[]'::jsonb, updated_at BIGINT)''')
+
+
+def race_get(chat_id):
+    """(race_id, status, players, updated_at) або None."""
+    _ensure_races()
+    row = _q('SELECT race_id, status, players, updated_at FROM races WHERE chat_id = %s', (chat_id,), fetch='one')
+    if not row:
+        return None
+    players = row[2] if isinstance(row[2], list) else json.loads(row[2] or '[]')
+    return int(row[0]), row[1], players, int(row[3] or 0)
+
+
+def race_open(chat_id, race_id):
+    """Відкриває запис на перегони, якщо в чаті немає незакінчених. True, якщо відкрито."""
+    _ensure_races()
+    row = _q('''INSERT INTO races (chat_id, race_id, status, players, updated_at) VALUES (%s, %s, 'join', '[]'::jsonb, %s)
+                ON CONFLICT (chat_id) DO UPDATE SET race_id = EXCLUDED.race_id, status = 'join',
+                    players = '[]'::jsonb, updated_at = EXCLUDED.updated_at
+                WHERE races.status = 'done'
+                RETURNING race_id''', (chat_id, race_id, int(time.time())), fetch='one')
+    return bool(row)
+
+
+def race_join(chat_id, race_id, user_id, name, max_players=8):
+    """Додає гравця. Повертає кількість учасників або None (запис закрито, повно або вже записаний)."""
+    _ensure_races()
+    entry = json.dumps([[int(user_id), name]])
+    row = _q('''UPDATE races SET players = players || %s::jsonb, updated_at = %s
+                WHERE chat_id = %s AND race_id = %s AND status = 'join'
+                  AND jsonb_array_length(players) < %s
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(players) e WHERE (e->>0)::bigint = %s)
+                RETURNING jsonb_array_length(players)''',
+             (entry, int(time.time()), chat_id, race_id, max_players, int(user_id)), fetch='one')
+    return int(row[0]) if row else None
+
+
+def race_set_status(chat_id, race_id, status, from_status=None):
+    """Міняє стан перегонів. True, якщо змінено (з from_status, якщо вказано)."""
+    _ensure_races()
+    if from_status:
+        n = _q('''UPDATE races SET status = %s, updated_at = %s WHERE chat_id = %s AND race_id = %s AND status = %s''',
+               (status, int(time.time()), chat_id, race_id, from_status), fetch='rowcount')
+    else:
+        n = _q('''UPDATE races SET status = %s, updated_at = %s WHERE chat_id = %s AND race_id = %s''',
+               (status, int(time.time()), chat_id, race_id), fetch='rowcount')
+    return bool(n)
