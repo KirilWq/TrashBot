@@ -8735,3 +8735,102 @@ def unlock_achievement(user_id, chat_id, ach_id, unlocked_at=None):
     n = _q('INSERT INTO user_achievements (user_id, chat_id, ach_id, unlocked_at) VALUES (%s, %s, %s, %s) '
            'ON CONFLICT DO NOTHING', (user_id, chat_id, ach_id, unlocked_at), fetch='rowcount')
     return bool(n)
+
+
+# ---------- 🏅 Герой і лох дня (/today, /titles) ----------
+
+_day_titles_ready = False
+
+
+def _ensure_day_titles(cursor):
+    global _day_titles_ready
+    if _day_titles_ready:
+        return
+    cursor.execute('''CREATE TABLE IF NOT EXISTS day_titles (
+        chat_id BIGINT NOT NULL, day TEXT NOT NULL,
+        hero_id BIGINT, hero_name TEXT, hero_reason TEXT,
+        loser_id BIGINT, loser_name TEXT, loser_reason TEXT,
+        PRIMARY KEY (chat_id, day))''')
+    _day_titles_ready = True
+
+
+def chat_players(chat_id):
+    """[(user_id, username)] гравців з хряками в цьому чаті."""
+    conn = get_connection()
+    if not conn:
+        return []
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute('''SELECT DISTINCT ON (user_id) user_id, username FROM hryaky
+                              WHERE chat_id = %s AND user_id IS NOT NULL ORDER BY user_id''', (chat_id,))
+            return [(r[0], r[1] or str(r[0])) for r in cursor.fetchall()]
+    except Exception as e:
+        logger.error(f"❌ chat_players: {e}")
+        return []
+    finally:
+        conn.close()
+
+
+def day_titles(chat_id, day, pick=None):
+    """Титули чату на день. Якщо їх ще немає і є pick() -> (hero, loser, hero_reason, loser_reason),
+    записує вибір один раз (повторний виклик того ж дня повертає вже обраних)."""
+    conn = get_connection()
+    if not conn:
+        return None
+    try:
+        with conn.cursor() as cursor:
+            _ensure_day_titles(cursor)
+            cursor.execute('''SELECT hero_name, hero_reason, loser_name, loser_reason FROM day_titles
+                              WHERE chat_id = %s AND day = %s''', (chat_id, day))
+            row = cursor.fetchone()
+            if row or pick is None:
+                conn.commit()
+                return row
+            chosen = pick()
+            if not chosen:
+                conn.commit()
+                return None
+            (hid, hname), (lid, lname), hreason, lreason = chosen
+            cursor.execute('''INSERT INTO day_titles (chat_id, day, hero_id, hero_name, hero_reason,
+                                                      loser_id, loser_name, loser_reason)
+                              VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (chat_id, day) DO NOTHING''',
+                           (chat_id, day, hid, hname, hreason, lid, lname, lreason))
+            cursor.execute('''SELECT hero_name, hero_reason, loser_name, loser_reason FROM day_titles
+                              WHERE chat_id = %s AND day = %s''', (chat_id, day))
+            row = cursor.fetchone()
+        conn.commit()
+        return row
+    except Exception as e:
+        logger.error(f"❌ day_titles: {e}")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return None
+    finally:
+        conn.close()
+
+
+def title_counts(chat_id, limit=10):
+    """[(ім'я, разів героєм, разів лохом)] за весь час, найчастіші першими."""
+    conn = get_connection()
+    if not conn:
+        return []
+    try:
+        with conn.cursor() as cursor:
+            _ensure_day_titles(cursor)
+            cursor.execute('''
+                SELECT max(name), sum(hero), sum(loser) FROM (
+                    SELECT hero_id AS uid, hero_name AS name, 1 AS hero, 0 AS loser FROM day_titles WHERE chat_id = %s
+                    UNION ALL
+                    SELECT loser_id, loser_name, 0, 1 FROM day_titles WHERE chat_id = %s
+                ) t GROUP BY uid ORDER BY sum(hero) + sum(loser) DESC, max(name) LIMIT %s''',
+                           (chat_id, chat_id, limit))
+            rows = [(r[0], int(r[1]), int(r[2])) for r in cursor.fetchall()]
+        conn.commit()
+        return rows
+    except Exception as e:
+        logger.error(f"❌ title_counts: {e}")
+        return []
+    finally:
+        conn.close()

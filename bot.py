@@ -1267,6 +1267,12 @@ def feed_full(user_id, chat_id):
     extra = after_feed(user_id, chat_id, result)
     if extra:
         text += "\n\n" + "\n\n".join(extra)
+    if result.get('feed_count') in (1, 10):
+        try:
+            if referrals.stats(user_id)[0] == 0:
+                text += "\n\n🎁 Запроси друга: коли він погодує свого хряка в 3 різні дні, ви обидва отримаєте вітаміни й монети. /invite"
+        except Exception:
+            pass
     return text, None, result, extra
 
 # ============================================
@@ -4320,6 +4326,186 @@ TOP_CATEGORIES = [
 ]
 
 
+# Команда /compliment
+COMPLIMENTS = [
+    "ти сьогодні виглядаєш як людина, яка точно нагодувала хряка",
+    "з тобою навіть понеділок не такий хуйовий",
+    "ти як зарядка на 100% — всі тобі раді",
+    "твої меми — найкраще, що є в цьому чаті",
+    "ти пиздатий, і це науковий факт",
+    "твій хряк пишається тобою",
+    "ти розумніший, ніж здаєшся. А здаєшся ти теж нормально",
+    "ти як гарячий борщ узимку — без тебе ніяк",
+    "ти той, хто тримає цей чат живим",
+    "з таким, як ти, і в дуель не страшно",
+    "ти як Wi-Fi з повними паличками — всі хочуть до тебе підключитися",
+    "твій сміх заразніший за позіхання",
+    "ти заебісь, просто прийми це",
+    "якби доброта була монетами, ти б уже купив усе в /shop",
+    "ти як вихідний посеред тижня — несподівано і приємно",
+    "ти даєш найкращі поради в цьому чаті, навіть коли ніхто не просить",
+    "у тебе стиль, якому заздрять навіть хряки в скінах",
+    "ти той друг, з яким не соромно і в шаурмичну о третій ночі",
+    "ти сильніший за будь-якого боса",
+    "ти рідкісний скін у колекції цього чату",
+    "ти як новорічна коробка — завжди приємний сюрприз",
+    "ти виглядаєш так, ніби вже виграв у рулетку",
+    "бот рідко це каже, але ти охуєнний",
+    "з тобою навіть тиша в чаті цікава",
+    "ти як кава зранку — без тебе день не починається",
+    "ти найкращий власник хряка, якого я знаю",
+    "твоя впертість колись зробить тебе легендою",
+    "ти той, кого хочеться мати в команді гільдії",
+    "ти вмієш підняти настрій навіть без мемів",
+    "ти — причина, чому цей бот ще не вимкнувся від нудьги",
+]
+
+# Команда /excuse
+EXCUSES = [
+    "Я не спізнився, це час поспішав.",
+    "Вибач, хряк з'їв мою домашку.",
+    "Не відповідав, бо був у режимі економії енергії.",
+    "Це не я, це автозаміна.",
+    "У мене був інтернет, але не було сил.",
+    "Я б прийшов, але диван мене не відпустив.",
+    "Не встиг, бо в мене була важлива нарада з подушкою.",
+    "Ретроградний Меркурій, що ти хочеш.",
+    "Я не лінивий, я в режимі енергозбереження.",
+    "Будильник дзвонив, але я з ним не погодився.",
+    "Я все зробив, просто воно не зберіглося.",
+    "Вибач, читав твоє повідомлення в голові і думав, що відповів.",
+    "Пробки. Ну, в мене вдома, між кімнатою і кухнею.",
+    "У мене світло вимикали. Ну, в голові.",
+    "Я не забув, я стратегічно відклав.",
+    "Кіт ліг на клавіатуру і все відправив.",
+    "Я тренував силу волі. Програв.",
+    "Мені сказали, що це завтра. Хто сказав? Я сам.",
+    "Я був зайнятий: дивився в стелю, це важливо.",
+    "Не моя вина, так розклалися зірки і хуй знає що ще.",
+    "Телефон сів. Морально.",
+    "Я годував хряка, це святе.",
+    "Вибач, у мене дедлайн по нічогонеробленню.",
+    "Я вже майже вийшов. Ну, думав про це.",
+    "Мене викрали інопланетяни, повернули, але без мотивації.",
+    "Оновлення Windows. Дві години. Без коментарів.",
+    "Я думав, це було риторичне питання.",
+    "Бабця покликала їсти. Ти ж розумієш, це надовго.",
+    "Я все зробив би, але мені ліньки, а лінь — це теж почуття.",
+    "Хряк захворів, я сидів поруч і тримав його за ратицю.",
+]
+
+# Команда /8ball
+BALL8_ANSWERS = [
+    "Безперечно так.",
+    "Навіть не сумнівайся.",
+    "Так, бля, звісно.",
+    "Знаки кажуть так.",
+    "Скоріше за все.",
+    "Перспективи гарні.",
+    "Запитай пізніше, я зайнята.",
+    "Краще тобі не знати.",
+    "Зараз не можу передбачити.",
+    "Зосередься і спитай знову.",
+    "Навіть не думай.",
+    "Моя відповідь — ні.",
+    "За моїми даними — ні.",
+    "Перспективи хуйові.",
+    "Дуже сумнівно.",
+    "Нахуй таке питання.",
+    "Хряк каже так, а я ні.",
+    "Так, але не сьогодні.",
+    "Ні, і ти сам це знаєш.",
+    "Куля в шоці від такого питання.",
+    "Сто відсотків. Ну, сімдесят.",
+    "Я б на твоєму місці не ризикував.",
+    "Ризикни, що тобі втрачати.",
+    "Хуй його знає, я ж просто куля.",
+    "Так. І купи собі щось смачне.",
+]
+
+# Команда /horoscope (одне передбачення на людину на день)
+HOROSCOPES = [
+    "Зірки радять сьогодні не сперечатися. Особливо з хряком.",
+    "День для сміливих рішень: спробуй нарешті прочитати правила.",
+    "Удача на твоєму боці до обіду. Після обіду — на боці холодильника.",
+    "Сьогодні ти зустрінеш когось важливого. Ймовірно, кур'єра.",
+    "Фінанси: не чіпай рулетку. Ну хоча б до вечора.",
+    "Любов: твій хряк любить тебе. Цього досить.",
+    "Здоров'я: випий води. Ні, пиво не рахується.",
+    "Робота: зроби вигляд, що зайнятий. Ти це вмієш.",
+    "Сьогодні вдалий день для дуелі. Для чужої — дивитися.",
+    "Твоє щасливе число сьогодні — 12. Саме стільки годин чекати годування.",
+    "Твій щасливий колір — рожевий. Як хряк.",
+    "Сьогодні все піде по пизді, але красиво.",
+    "Тобі напише давній друг. Попросить позичити.",
+    "Зірки кажуть: сьогодні ти правий. Інші з зірками не згодні.",
+    "День спокою. Вимкни сповіщення і живи.",
+    "Будь обережний зі словом «легко». Сьогодні воно бреше.",
+    "Сьогодні ти знайдеш те, що давно загубив. Друга шкарпетка, привіт.",
+    "Енергія на максимумі. Не витрать її на срач у чаті.",
+    "Сьогодні краще мовчати й загадково всміхатися.",
+    "Зірки бачать у тебе великий потенціал. І великий апетит.",
+    "Удачний день, щоб нагодувати хряка вчасно. Не проґав.",
+    "Сьогодні Всесвіт на твоєму боці. Але він ледачий.",
+    "Тебе чекає приємна несподіванка. Або неприємна. П'ятдесят на п'ятдесят.",
+    "Сьогодні твоя суперсила — спати де завгодно.",
+    "Зірки радять: менше пиздіти, більше робити. Або хоча б менше пиздіти.",
+    "День ідеальний для смачної їжі. Він для цього і створений.",
+    "Сьогодні хтось у чаті тобою захоплюється. Мовчки. Дуже мовчки.",
+    "Не плануй нічого великого. Ну, крім обіду.",
+    "Твій день почнеться складно, а закінчиться мемом.",
+    "Сьогодні ти будеш героєм. Для свого хряка точно.",
+]
+
+# Герой дня (/today)
+HERO_REASONS = [
+    "бо нагодував хряка вчасно",
+    "бо сьогодні він тримає цей чат на собі",
+    "бо зірки так вирішили",
+    "бо його хряк найщасливіший",
+    "бо він заслужив, і крапка",
+    "бо без нього тут було б нудно",
+    "бо він єдиний, хто читає правила",
+    "бо його меми сьогодні найкращі",
+    "бо хряки проголосували одноголосно",
+    "бо він сьогодні пиздатий",
+    "бо він не спамив голосовими",
+    "бо так сказав бот, а бот не помиляється",
+]
+
+# Лох дня (/today)
+LOSER_REASONS = [
+    "бо знову програв у рулетку",
+    "бо його хряк голодний",
+    "бо він перший попався",
+    "бо доля — сука",
+    "бо він сьогодні затупив по-чорному",
+    "бо лох — це не діагноз, це стан душі",
+    "бо він знову спізнився",
+    "бо він хуйово грає в дуелі",
+    "бо так випало, бля",
+    "бо навіть хряк від нього відвернувся",
+    "бо він натиснув не ту кнопку",
+    "бо він заслужив, і ніхто не сперечається",
+]
+
+_recent_picks = {}
+
+
+def pick_fresh(chat_id, name, items):
+    """Випадкова фраза, але без повторів: останні до 15 фраз цього списку в чаті не випадають."""
+    import collections
+    n = max(1, min(15, len(items) // 2))
+    key = (chat_id, name)
+    dq = _recent_picks.get(key)
+    if dq is None or dq.maxlen != n:
+        dq = _recent_picks[key] = collections.deque(maxlen=n)
+    pool = [i for i in range(len(items)) if i not in dq] or list(range(len(items)))
+    i = random.choice(pool)
+    dq.append(i)
+    return items[i]
+
+
 _BOT_USERNAME = None
 
 
@@ -4681,6 +4867,9 @@ HELP_SECTIONS = [
         ('fortune', "Передбачення"), ('whosgay', "Хто гей сьогодні"),
         ('fact', "Випадковий факт"), ('choose', "Обрати когось"),
         ('random', "Випадковий учасник"), ('kickme', "Вигнати себе"),
+        ('compliment', "Комплімент"), ('excuse', "Відмазка дня"),
+        ('8ball', "Магічна куля"), ('horoscope', "Гороскоп на день"),
+        ('today', "Герой і лох дня"), ('titles', "Титули чату за весь час"),
     ]),
     ('chat', "📊 Чат і адміни", [
         ('top', "Рейтинг чату"), ('stats', "Статистика чату"),
@@ -5224,7 +5413,7 @@ def pidor(message):
     if offensive_fun_off(message):
         return
     who = get_user_from_message(message)
-    reason = random.choice(PIDOR_REASONS)
+    reason = pick_fresh(message.chat.id, 'pidor', PIDOR_REASONS)
     bot.reply_to(message, f"🎯 Сьогодні підор — {who} {reason} 🎉")
 
 
@@ -5233,7 +5422,7 @@ def roast(message):
     if offensive_fun_off(message):
         return
     who = get_user_from_message(message)
-    roast_text = random.choice(ROASTS)
+    roast_text = pick_fresh(message.chat.id, 'roast', ROASTS)
     bot.reply_to(message, f"🔥 {who}, {roast_text} 🔥")
 
 
@@ -5242,7 +5431,7 @@ def insult(message):
     if offensive_fun_off(message):
         return
     who = get_user_from_message(message)
-    insult_text = random.choice(INSULTS)
+    insult_text = pick_fresh(message.chat.id, 'insult', INSULTS)
     bot.reply_to(message, f"💢 {who}, {insult_text} 💢")
 
 
@@ -5251,7 +5440,7 @@ def hard_insult(message):
     if offensive_fun_off(message):
         return
     who = get_user_from_message(message)
-    insult_text = random.choice(HARD_INSULTS)
+    insult_text = pick_fresh(message.chat.id, 'hardinsult', HARD_INSULTS)
     bot.reply_to(message, f"🖕 {who}, {insult_text} 🖕")
 
 
@@ -5266,7 +5455,7 @@ def rate(message):
 @bot.message_handler(commands=['fortune'])
 def fortune(message):
     who = get_user_from_message(message)
-    bot.reply_to(message, f"🔮 {who}, {random.choice(FORTUNES)}")
+    bot.reply_to(message, f"🔮 {who}, {pick_fresh(message.chat.id, 'fortune', FORTUNES)}")
 
 
 @bot.message_handler(commands=['whosgay'])
@@ -5274,7 +5463,7 @@ def whosgay(message):
     if offensive_fun_off(message):
         return
     who = get_user_from_message(message)
-    reason = random.choice(GAY_REASONS)
+    reason = pick_fresh(message.chat.id, 'whosgay', GAY_REASONS)
     bot.reply_to(message, f"🏳️‍🌈 {who} — гей сьогодні, {reason} 🏳️‍🌈")
 
 
@@ -5286,7 +5475,7 @@ def random_user(message):
 
 @bot.message_handler(commands=['kickme'])
 def kickme(message):
-    bot.reply_to(message, random.choice(KICKME_PHRASES))
+    bot.reply_to(message, pick_fresh(message.chat.id, 'kickme', KICKME_PHRASES))
 
 
 @bot.message_handler(commands=['slap'])
@@ -5294,12 +5483,12 @@ def slap(message):
     if offensive_fun_off(message):
         return
     who = get_user_from_message(message)
-    bot.reply_to(message, f"👋 {who}, {random.choice(SLAP_PHRASES)}")
+    bot.reply_to(message, f"👋 {who}, {pick_fresh(message.chat.id, 'slap', SLAP_PHRASES)}")
 
 
 @bot.message_handler(commands=['fact'])
 def fact(message):
-    bot.reply_to(message, f"📌 {random.choice(FACTS)}")
+    bot.reply_to(message, f"📌 {pick_fresh(message.chat.id, 'fact', FACTS)}")
 
 
 @bot.message_handler(commands=['choose'])
@@ -5312,7 +5501,7 @@ def choose(message):
 def takni(message):
     """Команда !такні - бот обирає випадкового юзера і каже Так чи Ні"""
     who = get_random_user(message)
-    answer = random.choice(TAKNI_ANSWERS)
+    answer = pick_fresh(message.chat.id, 'takni', TAKNI_ANSWERS)
     bot.reply_to(message, f"🎲 {who}: {answer}")
 
 
@@ -5324,7 +5513,7 @@ def top(message):
         bot.reply_to(message, "😕 В чаті замало людей для рейтингу")
         return
     
-    category = random.choice(TOP_CATEGORIES)
+    category = pick_fresh(message.chat.id, 'top', TOP_CATEGORIES)
     top3 = random.sample(users, min(3, len(users)))
     
     text = f"🏆 **ТОП: {category}**\n\n"
@@ -5333,6 +5522,91 @@ def top(message):
         text += f"{emojis[i]} {user}\n"
     
     bot.reply_to(message, text, parse_mode="Markdown")
+
+
+@bot.message_handler(commands=['compliment'])
+def compliment(message):
+    who = get_user_from_message(message)
+    bot.reply_to(message, f"💐 {who}, {pick_fresh(message.chat.id, 'compliment', COMPLIMENTS)} 💐")
+
+
+@bot.message_handler(commands=['excuse'])
+def excuse(message):
+    bot.reply_to(message, f"🙄 Відмазка дня: {pick_fresh(message.chat.id, 'excuse', EXCUSES)}")
+
+
+@bot.message_handler(commands=['8ball'])
+def ball8(message):
+    parts = (message.text or '').split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        bot.reply_to(message, "🎱 Спитай щось, наприклад: /8ball Чи виграю я дуель?")
+        return
+    bot.reply_to(message, f"🎱 Магічна куля каже: {pick_fresh(message.chat.id, '8ball', BALL8_ANSWERS)}")
+
+
+@bot.message_handler(commands=['horoscope'])
+def horoscope(message):
+    import hashlib
+    if message.reply_to_message:
+        target = message.reply_to_message.from_user
+    else:
+        target = message.from_user
+    who = f"@{target.username}" if target.username else (target.first_name or "тебе")
+    seed = hashlib.md5(f"{target.id}:{_db._kyiv_day()}".encode()).hexdigest()
+    text = HOROSCOPES[int(seed, 16) % len(HOROSCOPES)]
+    bot.reply_to(message, f"✨ Гороскоп на сьогодні для {no_translate(who)}:\n{text}")
+
+
+@bot.message_handler(commands=['today'])
+def today_titles(message):
+    """Герой і лох дня: обираються один раз на добу серед гравців з хряками в чаті."""
+    try:
+        if message.chat.type not in ('group', 'supergroup'):
+            bot.reply_to(message, "🏅 Герой і лох дня обираються в групі.")
+            return
+        if offensive_fun_off(message):
+            return
+        chat_id = message.chat.id
+        players = []
+
+        def pick():
+            if len(players) < 2:
+                return None
+            hero, loser = random.sample(players, 2)
+            return hero, loser, random.choice(HERO_REASONS), random.choice(LOSER_REASONS)
+
+        row = _db.day_titles(chat_id, _db._kyiv_day())
+        if not row:
+            players.extend(_db.chat_players(chat_id))
+            if len(players) < 2:
+                bot.reply_to(message, "😕 У чаті замало гравців з хряками (треба хоча б двоє).")
+                return
+            row = _db.day_titles(chat_id, _db._kyiv_day(), pick=pick)
+        if not row:
+            bot.reply_to(message, "❌ Не вдалося обрати, спробуй ще раз.")
+            return
+        hero, hero_reason, loser, loser_reason = row
+        text = (f"🏅 **Герой дня**: {no_translate(escape_markdown(hero))} {hero_reason}\n"
+                f"🤡 **Лох дня**: {no_translate(escape_markdown(loser))} {loser_reason}\n\n"
+                "Обрано на сьогодні. Завтра — нові титули.")
+        bot.reply_to(message, text, parse_mode="Markdown")
+    except Exception as e:
+        logger.error(f"❌ /today: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося обрати, спробуй ще раз.")
+
+
+@bot.message_handler(commands=['titles'])
+def titles_cmd(message):
+    try:
+        rows = _db.title_counts(message.chat.id)
+        if not rows:
+            bot.reply_to(message, "🏅 Ще ніхто не отримував титулів. Напиши /today")
+            return
+        lines = [f"{no_translate(escape_markdown(name))}: 🏅 {h} разів герой, 🤡 {l} разів лох" for name, h, l in rows]
+        bot.reply_to(message, "🏅 **Титули чату**\n\nХто скільки разів:\n" + "\n".join(lines), parse_mode="Markdown")
+    except Exception as e:
+        logger.error(f"❌ /titles: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Не вдалося показати титули.")
 
 
 # Обробник додавання бота в чат
