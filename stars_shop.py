@@ -808,6 +808,7 @@ def setup(bot, flask_app, webapp_user_id, admin_id, webapp_url=None, is_admin=No
         try:
             chat_id = _chat_arg(request.args.get('chat_id'))
             level = player_level(uid, chat_id)
+            lang = i18n.get_lang(uid)
             cats = []
             for cat, label in CATEGORIES:
                 items = []
@@ -815,7 +816,7 @@ def setup(bot, flask_app, webapp_user_id, admin_id, webapp_url=None, is_admin=No
                     if p['cat'] != cat or p['id'] == 'tip':
                         continue
                     items.append({'id': p['id'], 'title': p['title'], 'desc': p['desc'], 'stars': p['stars'],
-                                  'effects': product_effects(p, level), 'owned': owned(p, uid, chat_id)})
+                                  'effects': [i18n.translate(x, lang) for x in product_effects(p, level)], 'owned': owned(p, uid, chat_id)})
                 cats.append({'id': cat, 'title': label, 'items': items})
             have = user_badges(uid)
             shown = shown_badge_id(uid)

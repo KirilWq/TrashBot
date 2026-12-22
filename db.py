@@ -1522,7 +1522,7 @@ def get_user_currency(user_id, chat_id):
         row = cursor.fetchone()
         if not row:
             # Створюємо новий запис
-            cursor.execute('INSERT INTO user_currencies (user_id, chat_id, coins, xp, level) VALUES (%s, %s, 0, 0, 1)', (user_id, chat_id))
+            cursor.execute('INSERT INTO user_currencies (user_id, chat_id, coins, xp, level) VALUES (%s, %s, 0, 0, 1) ON CONFLICT DO NOTHING', (user_id, chat_id))
             conn.commit()
             return {'coins': 0, 'xp': 0, 'level': 1}
         return {'coins': int(row[0]), 'xp': int(row[1]), 'level': int(row[2])}
@@ -2372,7 +2372,7 @@ def get_user_stats(user_id, chat_id):
         cursor.execute('SELECT duels_won, duels_lost, quests_completed, total_weight_gained, casino_wins, casino_losses, last_duel FROM user_stats WHERE user_id = %s AND chat_id = %s', (user_id, chat_id))
         row = cursor.fetchone()
         if not row:
-            cursor.execute('INSERT INTO user_stats (user_id, chat_id) VALUES (%s, %s)', (user_id, chat_id))
+            cursor.execute('INSERT INTO user_stats (user_id, chat_id) VALUES (%s, %s) ON CONFLICT DO NOTHING', (user_id, chat_id))
             conn.commit()
             return {'duels_won': 0, 'duels_lost': 0, 'quests_completed': 0, 'total_weight_gained': 0, 'casino_wins': 0, 'casino_losses': 0, 'last_duel': 0}
         return {

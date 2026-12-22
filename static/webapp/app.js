@@ -87,12 +87,13 @@ function toast(message, kind = 'info') {
     setTimeout(() => el.remove(), kind === 'error' ? 4000 : 2600);
 }
 
-function confirmTg(question) {
+function confirmTg(text) {
+    const question = window.webappI18n.translate(text);
     return new Promise(resolve => {
         try {
             tg.showConfirm(question, resolve);
         } catch (e) {
-            resolve(tg.showConfirm ? false : window.confirm(window.webappI18n.translate(question)));
+            resolve(tg.showConfirm ? false : window.confirm(question));
         }
     });
 }
@@ -691,7 +692,7 @@ async function loadInventory() {
     }
     const useBtn = (id) => `<button class="btn btn-primary btn-small" data-use="${escapeHtml(id)}">Використати</button>`;
     const items = (res.data || []).map(i => {
-        const v = splitIcon(i.name, i.icon);
+        const v = splitIcon(i.name);
         return itemRow(v.icon, `${v.name} ×${i.quantity}`, '', i.effects, useBtn(i.item_id));
     });
     const loot = (res.loot_items || []).map(i => {
@@ -873,7 +874,7 @@ function renderStars() {
         <div class="star-card">
             <div class="name">${escapeHtml(item.title)}</div>
             <div class="small">${escapeHtml(item.desc)}</div>
-            <div class="effects">${(item.effects || []).map(x => `<div class="effect">${escapeHtml(x)}</div>`).join('')}</div>
+            ${effectsHtml(item.effects)}
             ${item.owned ? '<button class="btn" disabled>✅ Уже є</button>' : `<button class="btn btn-stars" data-buy="${escapeHtml(item.id)}">⭐ ${fmtNum(item.stars)}</button>`}
         </div>`).join(''));
     show('starsTip', starsCat === 'tips');

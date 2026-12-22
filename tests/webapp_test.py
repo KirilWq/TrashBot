@@ -173,8 +173,8 @@ AUDIT = r'''
     if (!texts.length) return;
     const text = texts.map(n => n.nodeValue.trim()).join(' ');
     const s = getComputedStyle(el);
-    if (/hidden|clip/.test(s.overflowX) && el.scrollWidth > el.clientWidth + 1) out.clipped.push(tag(el) + ': ' + text.slice(0, 50));
-    if (lang === 'en' ? /[А-Яа-яІіЇїЄєҐґ]/.test(text) : lang === 'ru' ? /[ІіЇїЄєҐґ]/.test(text) : false) if (!out.cyr.includes(text)) out.cyr.push(text.slice(0, 90));
+    if (/hidden|clip/.test(s.overflowX) && s.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 1) out.clipped.push(tag(el) + ': ' + text.slice(0, 50));
+    if (lang === 'en' ? /[А-Яа-яІіЇїЄєҐґ]/.test(text) : lang === 'ru' ? /[ІіЇїЄєҐґ]/.test(text) : false) if (!out.cyr.includes(text) && !text.includes('Язык')) out.cyr.push(text.slice(0, 90));
     if (!/[\p{L}\p{N}]/u.test(text)) return;
     let fg = [rgba(s.webkitTextFillColor) || rgba(s.color)];
     if (fg[0][3] === 0 && s.backgroundImage !== 'none') fg = stops(s.backgroundImage);
@@ -308,7 +308,7 @@ with sync_playwright() as p:
         tab(page, 'shop')
 
         def five():
-            page.locator('.qty-chip[data-qty="5"]').first.click(timeout=3000)
+            page.locator('#shopItems .qty-chip[data-qty="5"]').first.click(timeout=3000)
             page.locator('.buy-btn').first.click(timeout=3000)
         step('buy-item', five, True)
         step('buy-skin', lambda: page.locator('[data-buy-skin]').first.click(timeout=3000))

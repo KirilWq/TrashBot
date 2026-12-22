@@ -13894,6 +13894,10 @@ def webapp_chat_titles(chat_ids):
     chat_ids = [c for c in chat_ids if c != -1]
     if not chat_ids:
         return {}
+    global _webapp_titles_ready
+    if not _webapp_titles_ready:
+        update_posts.init_tables()
+        _webapp_titles_ready = True
     rows = _db._q('SELECT chat_id, title FROM bot_chats WHERE chat_id = ANY(%s) AND title IS NOT NULL', (chat_ids,), 'all') or []
     titles = {int(r[0]): r[1] for r in rows}
     unknown = [c for c in chat_ids if c not in titles and time.time() - _webapp_title_asked.get(c, 0) > 86400]
@@ -13914,6 +13918,7 @@ def webapp_chat_titles(chat_ids):
 
 
 _webapp_title_asked = {}
+_webapp_titles_ready = False
 
 
 @flask_app.route('/api/webapp/help', methods=['GET'])
