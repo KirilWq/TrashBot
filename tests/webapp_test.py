@@ -317,6 +317,6 @@ with sync_playwright() as p:
 if errors:
     problems.append('server errors')
     report['server errors'] = errors[:10]
-print('REPORT ' + json.dumps(report, ensure_ascii=False, indent=1), flush=True)
+print("REPORT " + json.dumps(report, ensure_ascii=False, indent=1).encode("utf-8", "replace").decode(), flush=True)
 print('PROBLEMS', len(problems), problems, flush=True)
 os._exit(1 if problems else 0)
