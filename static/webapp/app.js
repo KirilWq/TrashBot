@@ -1,824 +1,389 @@
-// Telegram WebApp initialization
-const tg = window.Telegram.WebApp;
-
-// API Base URL
+// 🐷 Веб-застосунок TrashBot. Усі дані беруться з /api/webapp/*, гравця сервер упізнає за підписом Telegram.
+const tg = (window.Telegram && window.Telegram.WebApp) || {};
 const API_BASE = '/api/webapp';
-
-// Store initData for authentication
 const initData = tg.initData || '';
+const tgUser = (tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
+const $ = (id) => document.getElementById(id);
 
-// Current user data
-let userData = {
-    id: tg.initDataUnsafe?.user?.id || null,
-    username: tg.initDataUnsafe?.user?.username || 'Гравець',
-    first_name: tg.initDataUnsafe?.user?.first_name || 'Гравець',
-    chat_id: null
-};
+const REFRESH_MS = 30000;
+const CHAT_KEY = 'webapp_chat';
+const TABS = ['today', 'profile', 'shop', 'inventory', 'leaderboard', 'stars'];
 
-// Escape user-written text (pig names, usernames) before putting it into HTML
-// Купівля пачками в магазині
-const SHOP_PACKS = [1, 5, 10];
-const SHOP_MAX_QTY = 100;
+let chatId = null;          // вибраний чат; null, поки список не прийшов
+let currentTab = 'profile';
 let currentCoins = null;
-const buyingItems = new Set();
+const busy = new Set();     // дії, що вже виконуються: подвійне натискання нічого не робить
 
+// Без чатів граємо хряком з особистих повідомлень бота (там chat_id = id гравця)
+const cid = () => chatId || tgUser.id;
+
+// ============================================
+// Дрібниці
+// ============================================
 function escapeHtml(value) {
-    return String(value ?? '').replace(/[&<>"']/g, ch => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[ch]));
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
 
-// Helper function for authenticated requests
-async function apiFetch(url, options = {}) {
-    const headers = options.headers || {};
-    if (initData) {
-        headers['X-Telegram-Init-Data'] = encodeURIComponent(initData);
-    }
-    return fetch(url, { ...options, headers });
+function fmtNum(n) {
+    return (Number(n) || 0).toLocaleString('uk-UA').replace(/\u00a0/g, ' ');
 }
 
-// Initialize the app
-document.addEventListener('DOMContentLoaded', () => {
-    initApp();
-});
+const signed = (n) => (n >= 0 ? '+' : '') + n;
 
-// Auto-refresh data every 10 seconds
-let autoRefreshInterval = null;
+// Час до події: «3 год 5 хв»
+function hmText(seconds) {
+    const totalMin = Math.max(1, Math.ceil(seconds / 60));
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return h > 0 ? `${h} год ${m} хв` : `${m} хв`;
+}
 
-function startAutoRefresh() {
-    // Clear any existing interval
-    if (autoRefreshInterval) {
-        clearInterval(autoRefreshInterval);
+// «🍎 Вітаміни» → іконка й назва окремо
+function splitIcon(name, icon) {
+    const m = String(name || '').match(/^([^\p{L}\p{N}]+)\s*(.*)$/u);
+    return { icon: icon || (m && m[1].trim()) || '📦', name: (m && m[2]) || String(name || '') };
+}
+
+// Перемальовує лише те, що змінилось: автооновлення не збиває прокручування
+function setHtml(el, html) {
+    if (!el || el._html === html) return false;
+    el._html = html;
+    el.innerHTML = html;
+    return true;
+}
+
+function setText(id, value) {
+    const el = $(id);
+    if (el && el._text !== value) {
+        el._text = value;
+        el.textContent = value;
     }
-    
-    // Update data every 20 seconds
-    autoRefreshInterval = setInterval(() => {
-        console.log('Auto-refreshing data...');
-        loadUserData();
-        
-        // Refresh leaderboard if that tab is active
-        const activeTab = document.querySelector('.tab-content.active');
-        if (activeTab && activeTab.id === 'leaderboard') {
-            loadLeaderboard();
+}
+
+const show = (id, on) => { $(id).style.display = on ? '' : 'none'; };
+const effectsHtml = (effects) => `<div class="effects nt">${(effects || []).map(e => `<div class="effect">${escapeHtml(e)}</div>`).join('')}</div>`;
+const bar = (p, t, cls = '') => `<div class="bar ${cls}"><div style="width:${t > 0 ? Math.round(Math.min(p, t) / t * 100) : 0}%"></div></div>`;
+const newRequestId = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+
+function haptic(kind) {
+    const h = tg.HapticFeedback;
+    if (!h) return;
+    try {
+        if (kind === 'selection') h.selectionChanged();
+        else if (kind === 'success' || kind === 'error') h.notificationOccurred(kind);
+        else h.impactOccurred(kind || 'light');
+    } catch (e) { /* немає вібрації */ }
+}
+
+// Коротке сповіщення над вкладками
+function toast(message, kind = 'info') {
+    const box = $('toasts');
+    const el = document.createElement('div');
+    el.className = `toast toast-${kind}`;
+    el.textContent = message;
+    while (box.children.length > 1) box.firstChild.remove();
+    box.appendChild(el);
+    haptic(kind);
+    setTimeout(() => el.remove(), kind === 'error' ? 4000 : 2600);
+}
+
+function confirmTg(question) {
+    return new Promise(resolve => {
+        try {
+            tg.showConfirm(question, resolve);
+        } catch (e) {
+            resolve(tg.showConfirm ? false : window.confirm(window.webappI18n.translate(question)));
         }
-        
-        // Refresh inventory if that tab is active
-        if (activeTab && activeTab.id === 'inventory') {
-            loadInventory();
-            loadMySkins();
-        }
-    }, 20000); // 20 seconds
+    });
 }
 
-function stopAutoRefresh() {
-    if (autoRefreshInterval) {
-        clearInterval(autoRefreshInterval);
-        autoRefreshInterval = null;
+let pending = 0;
+function progress(delta) {
+    pending = Math.max(0, pending + delta);
+    $('loading').classList.toggle('active', pending > 0);
+}
+
+// ============================================
+// Запити
+// ============================================
+const OFFLINE = 'Сервер не відповідає. Перевір інтернет і спробуй ще раз.';
+
+async function api(path, body) {
+    const headers = initData ? { 'X-Telegram-Init-Data': encodeURIComponent(initData) } : {};
+    const options = { headers };
+    if (body) {
+        headers['Content-Type'] = 'application/json';
+        options.method = 'POST';
+        options.body = JSON.stringify({ chat_id: cid(), ...body });
     }
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 25000);
+    options.signal = ctl.signal;
+    progress(1);
+    try {
+        const response = await fetch(API_BASE + path, options);
+        if (response.status === 401) return { success: false, message: 'Сесія застаріла. Закрий застосунок і відкрий його знову.' };
+        return await response.json();
+    } catch (error) {
+        console.log('API', path, String(error));
+        return { success: false, offline: true, message: OFFLINE };
+    } finally {
+        clearTimeout(timer);
+        progress(-1);
+    }
+}
+
+// Читає дані вибраного чату. null, якщо гравець уже перемкнув чат.
+async function load(path) {
+    const forChat = cid();
+    const data = await api(`${path}${path.includes('?') ? '&' : '?'}chat_id=${forChat}`);
+    return forChat === cid() ? data : null;
+}
+
+// Одна дія за раз: кнопка гасне, поки сервер відповідає
+async function act(key, button, fn) {
+    if (busy.has(key)) return;
+    busy.add(key);
+    if (button) button.disabled = true;
+    try {
+        await fn();
+    } finally {
+        busy.delete(key);
+        if (button) button.disabled = false;
+    }
+}
+
+function failBox(el, message, retry) {
+    setHtml(el, `<div class="empty">${escapeHtml(message)}<button class="btn btn-secondary">🔄 Спробувати ще раз</button></div>`);
+    el.querySelector('.btn').addEventListener('click', () => { el._html = null; retry(); });
+}
+
+// ============================================
+// Запуск
+// ============================================
+function applyTheme() {
+    document.documentElement.dataset.theme = tg.colorScheme === 'light' ? 'light' : 'dark';
+    const css = getComputedStyle(document.documentElement);
+    try {
+        if (tg.setHeaderColor) tg.setHeaderColor(css.getPropertyValue('--primary-solid').trim());
+        if (tg.setBackgroundColor) tg.setBackgroundColor(css.getPropertyValue('--bg').trim());
+        if (tg.setBottomBarColor) tg.setBottomBarColor(css.getPropertyValue('--card').trim());
+    } catch (e) { /* старі клієнти Telegram */ }
 }
 
 function showAuthPrompt() {
-    const content = document.querySelector('.content');
-    const mainEl = document.getElementById('authPrompt');
-
-    if (mainEl) {
-        mainEl.style.display = 'block';
-        return;
-    }
-
-    const promptDiv = document.createElement('div');
-    promptDiv.id = 'authPrompt';
-    promptDiv.style.cssText = 'text-align:center;padding:60px 20px;color:#8b8b9e;';
-    promptDiv.innerHTML = `
-        <div style="font-size:48px;margin-bottom:20px;">🔐</div>
-        <h3 style="color:#fff;margin-bottom:10px;">Відкрий через Telegram</h3>
-        <p style="margin-bottom:20px;">Цей Web App працює тільки через Telegram.<br>Відкрий бота й напиши /webapp</p>
-    `;
-
-    // Hide tabs while showing auth prompt
+    document.querySelector('.header').style.display = 'none';
     document.querySelector('.tabs').style.display = 'none';
-
-    // Insert before content
-    const mainContent = document.querySelector('.content');
-    mainContent.parentNode.insertBefore(promptDiv, mainContent);
+    setHtml(document.querySelector('.content'), `
+        <div class="empty" style="padding-top:80px">
+            <div style="font-size:56px">🔐</div>
+            <h3>Відкрий через Telegram</h3>
+            <p>Цей Web App працює тільки через Telegram.</p>
+            <p>Відкрий бота й напиши /webapp</p>
+        </div>`);
 }
 
-function initApp() {
-    // Expand the WebApp
-    tg.expand();
-
-    // Without Telegram user, show auth prompt
-    if (!userData.id) {
+async function initApp() {
+    if (!tgUser.id) {
         showAuthPrompt();
         return;
     }
+    tg.expand();
+    applyTheme();
+    if (tg.onEvent) tg.onEvent('themeChanged', applyTheme);
+    if (tg.MainButton) tg.MainButton.hide();
 
-    // Enable main button color
-    tg.MainButton.setParams({
-        color: '#667eea',
-        text_color: '#ffffff'
-    });
+    setText('username', tgUser.username || tgUser.first_name || 'Гравець');
+    setText('userAvatar', (tgUser.first_name || tgUser.username || '🐷').slice(0, 1).toUpperCase());
 
-    // Set theme colors
-    document.documentElement.style.setProperty('--tg-theme-bg-color', tg.themeParams.bg_color || '#0f0f1a');
-    document.documentElement.style.setProperty('--tg-theme-text-color', tg.themeParams.text_color || '#ffffff');
-    document.documentElement.style.setProperty('--tg-theme-hint-color', tg.themeParams.hint_color || '#8b8b9e');
-    document.documentElement.style.setProperty('--tg-theme-link-color', tg.themeParams.link_color || '#00d4ff');
-    document.documentElement.style.setProperty('--tg-theme-button-color', tg.themeParams.button_color || '#6c5ce7');
-    document.documentElement.style.setProperty('--tg-theme-button-text-color', tg.themeParams.button_text_color || '#ffffff');
-    document.documentElement.style.setProperty('--tg-theme-secondary-bg-color', tg.themeParams.secondary_bg_color || '#1a1a2e');
-
-    // Set user info
-    document.getElementById('username').textContent = userData.username;
-    document.getElementById('userAvatar').textContent = userData.first_name.charAt(0).toUpperCase();
-
-    // Шапка й тло Telegram у кольорі застосунку
-    try {
-        if (tg.setHeaderColor) tg.setHeaderColor('#0f0f1a');
-        if (tg.setBackgroundColor) tg.setBackgroundColor('#0f0f1a');
-    } catch (e) { /* старі клієнти Telegram */ }
-
-    // Setup tabs
-    setupTabs();
-    setupStars();
-    const wantTab = new URLSearchParams(location.search).get('tab') || tg.initDataUnsafe?.start_param;
-    if (wantTab && document.getElementById(wantTab)) selectTab(wantTab);
-
-    // Setup chat selector
-    loadUserChats();
-
-    // Setup feed buttons (MainButton and the big button in the pig card).
-    // Their text and state are set by updateFeedButtons() once user data arrives.
-    tg.MainButton.onClick(feedHryak);
-    document.getElementById('feedBtn').addEventListener('click', feedHryak);
-    document.getElementById('todayDailyBtn').addEventListener('click', async () => { await openCommand('/daily'); loadToday(); });
-    document.getElementById('todayQuestsBtn').addEventListener('click', () => openCommand('/quests'));
-    document.getElementById('todayBossBtn').addEventListener('click', async () => { await openCommand('/boss_attack'); loadToday(); });
+    document.querySelectorAll('.tab-btn').forEach(btn => btn.addEventListener('click', () => {
+        if (btn.dataset.tab !== currentTab) haptic('selection');
+        selectTab(btn.dataset.tab);
+    }));
+    document.querySelectorAll('[data-cmd]').forEach(btn => btn.addEventListener('click', () => runCommand(btn.dataset.cmd, btn)));
+    $('helpBtn').addEventListener('click', () => act('help', $('helpBtn'), openHelp));
+    $('growBtn').addEventListener('click', () => runCommand('grow', $('growBtn')));
+    $('feedBtn').addEventListener('click', feedHryak);
+    $('todayFeedBtn').addEventListener('click', feedHryak);
+    $('todayDailyBtn').addEventListener('click', () => runCommand('daily', $('todayDailyBtn')));
+    $('todayBossBtn').addEventListener('click', () => runCommand('boss_attack', $('todayBossBtn')));
+    $('chatSelect').addEventListener('change', (e) => pickChat(Number(e.target.value)));
     setupEnergyPanel();
-    setInterval(updateFeedButtons, 30000);
+    setupShop();
+    setupInventory();
+    setupStars();
+    setupSheet();
 
-    // Load initial data
-    loadUserData();
-    refreshNyEvent();
+    const start = new URLSearchParams(location.search).get('tab') || (tg.initDataUnsafe && tg.initDataUnsafe.start_param);
+    if (TABS.includes(start)) currentTab = start;
+    markTab();
 
-    // Start auto-refresh
-    startAutoRefresh();
+    // Минулий чат відкриваємо одразу, не чекаючи списку: так хряк з'являється на один запит раніше
+    try {
+        chatId = Number(localStorage.getItem(CHAT_KEY)) || null;
+    } catch (e) { /* сховище вимкнене */ }
+    const chats = loadUserChats();
+    if (!chatId) await chats;
+    refreshAll();
 
-    // Ready
+    setInterval(tick, 15000);
+    setInterval(() => { if (!document.hidden) refreshAll(); }, REFRESH_MS);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
     tg.ready();
 }
 
-function setupTabs() {
-    const tabBtns = document.querySelectorAll('.tab-btn');
-    const tabContents = document.querySelectorAll('.tab-content');
+function refreshAll() {
+    loadUserData();
+    loadTab(currentTab);
+}
 
-    tabBtns.forEach(btn => {
-        btn.addEventListener('click', () => {
-            if (btn.dataset.tab !== currentTab) haptic('selection');
-            selectTab(btn.dataset.tab);
-        });
+async function loadUserChats() {
+    const res = await api('/user-chats');
+    if (!res.success) return;
+    const chats = res.data || [];
+    const known = chats.some(c => Number(c.chat_id) === chatId);
+    const select = $('chatSelect');
+    setHtml(select, chats.map(c => `<option value="${Number(c.chat_id)}">${escapeHtml(chatLabel(c))}</option>`).join(''));
+    select.style.display = chats.length ? '' : 'none';
+    if (!known) {
+        const wrong = chatId !== null;      // запам'ятованого чату вже немає
+        chatId = chats.length ? Number(chats[0].chat_id) : null;
+        if (wrong) refreshAll();
+    }
+    if (chatId) select.value = String(chatId);
+}
+
+function chatLabel(c) {
+    const t = window.webappI18n.translate;
+    const place = c.chat_title || t(Number(c.chat_id) > 0 ? 'Особисті повідомлення' : Number(c.chat_id) === -1 ? 'Веб-застосунок' : 'Чат');
+    return `${place} · ${c.hryak_name || t('Хряк')}`;
+}
+
+function pickChat(id) {
+    chatId = id;
+    try {
+        localStorage.setItem(CHAT_KEY, String(id));
+    } catch (e) { /* сховище вимкнене */ }
+    haptic('selection');
+    refreshAll();
+}
+
+// ============================================
+// Вкладки
+// ============================================
+function markTab() {
+    document.querySelectorAll('.tab-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.tab === currentTab);
+        b.setAttribute('aria-current', b.dataset.tab === currentTab ? 'page' : 'false');
     });
+    document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.id === currentTab));
 }
 
 function selectTab(tabId) {
-    const btn = document.querySelector(`.tab-btn[data-tab="${tabId}"]`);
-    if (!btn) return;
-    currentTab = tabId; // Save current tab
-    document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
-    document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.id === tabId));
-    btn.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    loadTabData(tabId);
+    if (!TABS.includes(tabId)) return;
+    currentTab = tabId;
+    markTab();
+    window.scrollTo(0, 0);
+    loadTab(tabId);
 }
 
-let userLoadedOnce = false;
+function loadTab(tabId) {
+    if (tabId === 'today') loadToday();
+    if (tabId === 'profile') refreshNyEvent();
+    if (tabId === 'shop') { loadShop(); loadSkins(); }
+    if (tabId === 'inventory') { loadInventory(); loadMySkins(); }
+    if (tabId === 'leaderboard') { loadTop('chatTop', '/leaderboard/chat', 'Немає гравців в цьому чаті'); loadTop('globalTop', '/leaderboard/global', 'Немає гравців'); }
+    if (tabId === 'stars') loadStars();
+}
+
+// ============================================
+// 🐷 Профіль
+// ============================================
+let feedState = { loaded: false, hasHryak: false, nextFeedAt: 0, skew: 0 };
+
+const winRate = (w, l) => `${w || 0}/${l || 0} (${w + l > 0 ? Math.round(w / (w + l) * 100) : 0}%)`;
 
 async function loadUserData() {
-    if (!userData.id) {
-        showAuthPrompt();
+    const res = await load('/user');
+    if (!res) return;
+    if (!res.success) {
+        toast(res.message || OFFLINE, 'error');
         return;
     }
+    const user = res.data;
+    const xp = Number(user.xp) || 0;
+    currentCoins = Number(user.coins) || 0;
+    setText('coins', fmtNum(currentCoins));
+    setText('xp', `${xp}/100`);
+    $('xpBar').style.width = `${Math.max(0, Math.min(100, xp))}%`;
+    setText('userLevel', `Рівень ${user.level || 1}`);
+    setText('userBadge', user.badge || '');
+    $('userBadge').style.display = user.badge ? 'inline' : 'none';
+    updateShopTotals();
 
-    // Повноекранне завантаження лише вперше: автооновлення кожні 20 с не блимає екраном
-    if (!userLoadedOnce) showLoading(true);
-
-    try {
-        // Get user data from API - завжди відправляємо chat_id (навіть якщо null/0)
-        const chatId = userData.chat_id || 0;
-        const url = `${API_BASE}/user?user_id=${userData.id}&chat_id=${chatId}`;
-
-        console.log('Loading user data from:', url);
-        const response = await apiFetch(url);
-        const data = await response.json();
-        console.log('User data response:', data);
-
-        if (data.success) {
-            const user = data.data;
-            userLoadedOnce = true;
-            renderUserBadge(user.badge || '');
-            const xpNow = Number(user.xp) || 0;
-            const xpBar = document.getElementById('xpBar');
-            if (xpBar) xpBar.style.width = `${Math.max(0, Math.min(100, xpNow))}%`;
-
-            // Update header
-            document.getElementById('coins').textContent = fmtNum(user.coins || 0);
-            currentCoins = Number(user.coins) || 0;
-            updateShopTotals();
-            document.getElementById('xp').textContent = user.xp || 0;
-            document.getElementById('userLevel').textContent = `Рівень ${user.level || 1}`;
-
-            // Update hryak info
-            if (user.hryak) {
-                console.log('Hryak found:', user.hryak);
-                document.getElementById('hryakName').textContent = user.hryak.name;
-                document.getElementById('hryakWeight').textContent = `${user.hryak.weight} кг`;
-                document.getElementById('maxWeight').textContent = `${user.hryak.max_weight} кг`;
-                document.getElementById('feedCount').textContent = user.hryak.feed_count;
-                document.getElementById('hryakAvatar').textContent = user.skin?.icon || '🐷';
-                document.getElementById('equippedSkin').textContent = user.skin?.display_name || '-';
-
-                feedState.hasHryak = true;
-                feedState.nextFeedAt = user.hryak.can_feed ? 0 : (user.hryak.next_feed_at || 0);
-                updateEnergyPanel(Number(user.energy) || 0);
-            } else {
-                console.log('No hryak found');
-                document.getElementById('hryakName').textContent = 'Немає хряка';
-                feedState.hasHryak = false;
-                feedState.nextFeedAt = 0;
-                updateEnergyPanel(0);
-            }
-            // Difference between server clock and this device's clock, in seconds
-            if (user.server_time) {
-                feedState.skew = user.server_time - Date.now() / 1000;
-            }
-            updateFeedButtons();
-
-            // Update stats
-            if (user.stats) {
-                document.getElementById('levelStats').textContent = user.level || 1;
-                document.getElementById('coinsStats').textContent = (user.coins || 0).toLocaleString();
-                document.getElementById('xpStats').textContent = `${user.xp || 0}/100`;
-                
-                // Форматуємо статистику дуелей (В/П)
-                const duelsWon = user.stats.duels_won || 0;
-                const duelsLost = user.stats.duels_lost || 0;
-                const duelsTotal = duelsWon + duelsLost;
-                const duelsWinRate = duelsTotal > 0 ? Math.round((duelsWon / duelsTotal) * 100) : 0;
-                document.getElementById('duelsStats').textContent = `${duelsWon}/${duelsLost} (${duelsWinRate}%)`;
-                
-                // Форматуємо статистику казино (В/П)
-                const casinoWins = user.stats.casino_wins || 0;
-                const casinoLosses = user.stats.casino_losses || 0;
-                const casinoTotal = casinoWins + casinoLosses;
-                const casinoWinRate = casinoTotal > 0 ? Math.round((casinoWins / casinoTotal) * 100) : 0;
-                document.getElementById('casinoStats').textContent = `${casinoWins}/${casinoLosses} (${casinoWinRate}%)`;
-                
-                // Трахензебітен
-                document.getElementById('trachenStats').textContent = user.trachen_stats?.total_times || 0;
-                
-                // Турніри
-                document.getElementById('tournamentStats').textContent = user.tournament_stats?.tournaments_joined || 0;
-                
-                // Гільдія (показуємо назву та рівень)
-                if (user.user_guild) {
-                    const guildLevel = user.user_guild.level || 1;
-                    document.getElementById('guildStats').textContent = `${user.user_guild.name} (Рів. ${guildLevel})`;
-                } else {
-                    document.getElementById('guildStats').textContent = '-';
-                }
-                
-                // Боси
-                document.getElementById('bossStats').textContent = user.boss_stats?.bosses_fought || 0;
-                
-                // Діти
-                document.getElementById('childrenStats').textContent = user.children_count || 0;
-            }
-        }
-    } catch (error) {
-        console.error('Error loading user data:', error);
-        console.error('Error message:', error.message);
-        // Don't show alert popup, just log the error
-    } finally {
-        showLoading(false);
+    const pig = user.hryak;
+    feedState = {
+        loaded: true,
+        hasHryak: !!pig,
+        nextFeedAt: pig && !pig.can_feed ? pig.next_feed_at || 0 : 0,
+        skew: user.server_time ? user.server_time - Date.now() / 1000 : 0,   // годинник телефона може брехати
+    };
+    show('hryakStats', !!pig);
+    show('growBtn', !pig);
+    show('noHryakHint', !pig);
+    setText('hryakName', pig ? pig.name : window.webappI18n.translate('Немає хряка'));
+    setText('hryakAvatar', (user.skin && user.skin.icon) || '🐷');
+    if (pig) {
+        setText('hryakWeight', `${fmtNum(pig.weight)} кг`);
+        setText('maxWeight', `${fmtNum(pig.max_weight)} кг`);
+        setText('feedCount', fmtNum(pig.feed_count));
+        setText('equippedSkin', user.skin ? splitIcon(user.skin.display_name).name : '-');
     }
+    updateEnergyPanel(pig ? Number(user.energy) || 0 : 0);
+    tick();
+
+    const s = user.stats || {};
+    setText('duelsStats', winRate(s.duels_won, s.duels_lost));
+    setText('casinoStats', winRate(s.casino_wins, s.casino_losses));
+    setText('trachenStats', String((user.trachen_stats || {}).total_times || 0));
+    setText('tournamentStats', String((user.tournament_stats || {}).tournaments_joined || 0));
+    setText('guildStats', user.user_guild ? `${user.user_guild.name} (${user.user_guild.level || 1})` : '-');
+    setText('bossStats', String((user.boss_stats || {}).bosses_fought || 0));
+    setText('childrenStats', String(user.children_count || 0));
 }
 
-function loadTabData(tabId) {
-    switch(tabId) {
-        case 'profile':
-            refreshNyEvent();
-            break;
-        case 'today':
-            loadToday();
-            break;
-        case 'shop':
-            loadShop();
-            loadSkins();
-            break;
-        case 'inventory':
-            loadInventory();
-            loadMySkins();
-            break;
-        case 'leaderboard':
-            loadLeaderboard();
-            loadGlobalLeaderboard();
-            break;
-        case 'stars':
-            loadStars();
-            break;
-    }
-}
-
-// Що дає скін або предмет: рядки з сервера (item_info.py)
-function effectsHtml(effects) {
-    if (!effects || !effects.length) return '';
-    return `<div class="effects">${effects.map(e => `<div class="effect">${escapeHtml(e)}</div>`).join('')}</div>`;
-}
-
-async function loadShop() {
-    try {
-        const response = await apiFetch(`${API_BASE}/shop`);
-        const data = await response.json();
-        
-        const container = document.getElementById('shopItems');
-        container.innerHTML = '';
-        
-        if (data.success) {
-            data.data.forEach(item => {
-                const itemEl = document.createElement('div');
-                itemEl.className = 'shop-item';
-                itemEl.dataset.itemId = item.item_id;
-                itemEl.dataset.price = item.price;
-                itemEl.dataset.qty = '1';
-                itemEl.innerHTML = `
-                    <div class="icon">${item.name.split(' ')[0]}</div>
-                    <div class="name">${item.name}</div>
-                    ${item.effects && item.effects.length ? effectsHtml(item.effects) : `<div class="desc">${item.description}</div>`}
-                    <div class="price">💰 ${item.price}</div>
-                    <div class="qty-chips">
-                        ${SHOP_PACKS.map(q => `<button type="button" class="qty-chip${q === 1 ? ' active' : ''}" data-qty="${q}">×${q}</button>`).join('')}
-                    </div>
-                    <div class="qty-stepper">
-                        <button type="button" class="qty-step" data-step="-1" aria-label="Менше">−</button>
-                        <input class="qty-input" type="number" inputmode="numeric" min="1" max="${SHOP_MAX_QTY}" value="1" aria-label="Кількість">
-                        <button type="button" class="qty-step" data-step="1" aria-label="Більше">+</button>
-                    </div>
-                    <div class="qty-total"></div>
-                    <button class="btn btn-primary buy-btn">Купити</button>
-                `;
-                bindShopItem(itemEl, item);
-                container.appendChild(itemEl);
-            });
-        }
-    } catch (error) {
-        console.error('Error loading shop:', error);
-    }
-}
-
-async function loadNyEvent() {
-    try {
-        const response = await apiFetch(`${API_BASE}/ny-event`);
-        const data = await response.json();
-        return data.success ? data.data : null;
-    } catch (error) {
-        console.error('Error loading New Year event:', error);
-        return null;
-    }
-}
-
-// The ladder block lives in the profile tab, under the pig card
-async function refreshNyEvent() {
-    renderNyEvent(await loadNyEvent());
-}
-
-function renderNyEvent(ny) {
-    const box = document.getElementById('nyEvent');
-    if (!box) return;
-    if (!ny || !ny.active) {
-        box.style.display = 'none';
-        box.innerHTML = '';
-        return;
-    }
-    const marks = { claimed: '✅', ready: '🎁', locked: '🔒' };
-    const rows = ny.tiers.map(t =>
-        `<div class="ny-tier ny-${t.state}">${marks[t.state]} ${t.need} ❄️ → ${escapeHtml(t.label)}</div>`).join('');
-    const anyReady = ny.tiers.some(t => t.state === 'ready');
-    box.style.display = 'block';
-    box.innerHTML = `
-        <div class="ny-title">🎄 Новорічний івент</div>
-        <div class="ny-flakes">❄️ Твої сніжинки: ${ny.flakes}</div>
-        ${rows}
-        ${anyReady ? '<button class="btn btn-primary" onclick="claimNy()">🎁 Забрати мої нагороди</button>' : ''}
-    `;
-}
-
-function eventSkinButton(skin, ny) {
-    const tier = ny && ny.active ? ny.tiers.find(t => t.skin === skin.name) : null;
-    if (!tier) return '<button class="btn" disabled>🎄 Лише за івент</button>';
-    if (tier.state === 'claimed') return '<button class="btn" disabled>✅ Забрано</button>';
-    if (tier.state === 'ready') return `<button class="btn btn-primary" onclick="claimNy()">🎁 Забрати за ${tier.need} ❄️</button>`;
-    return `<button class="btn" disabled>🔒 ${tier.need} ❄️ (у тебе ${ny.flakes})</button>`;
-}
-
-async function loadSkins() {
-    try {
-        const [response, ny] = await Promise.all([apiFetch(`${API_BASE}/skins`), loadNyEvent()]);
-        const data = await response.json();
-        renderNyEvent(ny);
-
-        const container = document.getElementById('shopSkins');
-        container.innerHTML = '';
-
-        if (data.success) {
-            data.data.forEach(skin => {
-                const skinEl = document.createElement('div');
-                skinEl.className = `skin-item rarity-${skin.rarity}`;
-                skinEl.innerHTML = `
-                    <div class="icon">${skin.icon}</div>
-                    <div class="name">${skin.display_name}</div>
-                    <div class="desc">${skin.description}</div>
-                    ${effectsHtml(skin.effects)}
-                    <div class="price">${skin.rarity === 'event' ? '❄️' : skin.rarity === 'stars' ? '⭐ за зірки' : '💰 ' + fmtNum(skin.price)}</div>
-                    ${skin.rarity === 'event'
-                        ? eventSkinButton(skin, ny)
-                        : skin.rarity === 'stars'
-                            ? `<button class="btn btn-stars" onclick="selectTab('stars'); selectStarsCat('skins')">⭐ У донаті</button>`
-                            : `<button class="btn btn-primary" onclick="buySkin('${skin.name}', ${skin.price})">Купити</button>`}
-                `;
-                container.appendChild(skinEl);
-            });
-        }
-    } catch (error) {
-        console.error('Error loading skins:', error);
-    }
-}
-
-let nyClaiming = false;
-async function claimNy() {
-    if (nyClaiming) return;
-    nyClaiming = true;
-    try {
-        const response = await apiFetch(`${API_BASE}/ny-claim`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ chat_id: userData.chat_id || -1 })
-        });
-        const data = await response.json();
-        if (data.success && data.got && data.got.length) {
-            tg.showAlert('🎉 Нагороди отримано:\n' + data.got.map(g => '• ' + g).join('\n') +
-                '\n\nСкін можна одягнути у вкладці «Інвентар».');
-            loadUserData();
-            loadMySkins();
-        } else if (data.success) {
-            tg.showAlert('❄️ Поки нічого забрати.');
-        } else {
-            tg.showAlert('❌ ' + (data.message || 'Не вдалося забрати нагороди'));
-        }
-    } catch (error) {
-        console.error('Error claiming New Year rewards:', error);
-        tg.showAlert('❌ Не вдалося забрати нагороди');
-    } finally {
-        nyClaiming = false;
-        loadSkins();
-    }
-}
-
-async function loadInventory() {
-    try {
-        const chatId = userData.chat_id || -1;
-        const response = await apiFetch(`${API_BASE}/inventory?user_id=${userData.id}&chat_id=${chatId}`);
-        const data = await response.json();
-
-        console.log('Inventory response:', data);
-
-        const container = document.getElementById('inventoryItems');
-        container.innerHTML = '';
-
-        let hasItems = false;
-
-        // Show shop items (by item_id string like 'energy', 'spermobak', etc.)
-        if (data.success && data.data && data.data.length > 0) {
-            hasItems = true;
-            const sectionTitle = document.createElement('div');
-            sectionTitle.style.cssText = 'padding: 10px; font-size: 13px; color: var(--tg-theme-hint-color); border-bottom: 1px solid rgba(255,255,255,0.1);';
-            sectionTitle.textContent = '🏪 Предмети магазину';
-            container.appendChild(sectionTitle);
-
-            data.data.forEach(item => {
-                const itemEl = document.createElement('div');
-                itemEl.className = 'inventory-item';
-                itemEl.innerHTML = `
-                    <div class="item-info">
-                        <span class="item-icon">${item.icon || '📦'}</span>
-                        <div class="item-details">
-                            <span class="item-name">${item.name}</span>
-                            <span class="item-quantity">x${item.quantity}${item.effects && item.effects.length ? '' : (item.description ? ': ' + item.description : '')}</span>
-                            ${effectsHtml(item.effects)}
-                        </div>
-                    </div>
-                    <button class="btn btn-primary" style="width: auto; padding: 8px 16px;" onclick="useItem('${item.item_id}')">Використати</button>
-                `;
-                container.appendChild(itemEl);
-            });
-        }
-
-        // Show loot/traded items (by numeric ID)
-        if (data.success && data.loot_items && data.loot_items.length > 0) {
-            hasItems = true;
-            const sectionTitle = document.createElement('div');
-            sectionTitle.style.cssText = 'padding: 10px; font-size: 13px; color: var(--tg-theme-hint-color); border-bottom: 1px solid rgba(255,255,255,0.1); margin-top: 10px;';
-            sectionTitle.textContent = '⚔️ Предмети з боїв/трейдів';
-            container.appendChild(sectionTitle);
-
-            data.loot_items.forEach(item => {
-                const itemEl = document.createElement('div');
-                itemEl.className = 'inventory-item';
-                itemEl.innerHTML = `
-                    <div class="item-info">
-                        <span class="item-icon">${item.icon || '📦'}</span>
-                        <div class="item-details">
-                            <span class="item-name">${escapeHtml(item.item_name)}</span>
-                            <span class="item-quantity">x${item.quantity} | ${item.rarity} | ${item.bonus_type ? '+' + item.bonus_value + ' ' + item.bonus_type : ''}</span>
-                        </div>
-                    </div>
-                    <button class="btn btn-primary" style="width: auto; padding: 8px 16px;" onclick="useItem(${item.id})">Використати</button>
-                `;
-                container.appendChild(itemEl);
-            });
-        }
-
-        if (!hasItems) {
-            container.innerHTML = '<div style="padding: 20px; text-align: center; color: var(--tg-theme-hint-color);">Інвентар порожній</div>';
-        }
-    } catch (error) {
-        console.error('Error loading inventory:', error);
-    }
-}
-
-async function loadMySkins() {
-    try {
-        const chatId = userData.chat_id || -1;
-        
-        // Load only user's owned skins
-        const mySkinsResponse = await apiFetch(`${API_BASE}/my-skins?user_id=${userData.id}&chat_id=${chatId}`);
-        const mySkinsData = await mySkinsResponse.json();
-
-        console.log('My skins:', mySkinsData);
-
-        const container = document.getElementById('mySkins');
-        container.innerHTML = '';
-
-        if (mySkinsData.success && mySkinsData.data.length > 0) {
-            mySkinsData.data.forEach(skin => {
-                const skinEl = document.createElement('div');
-                skinEl.className = `my-skin-item rarity-${skin.rarity}`;
-                
-                const isEquipped = skin.equipped;
-                
-                skinEl.innerHTML = `
-                    <div class="item-info">
-                        <span class="item-icon">${skin.icon}</span>
-                        <div class="item-details">
-                            <span class="item-name">${skin.display_name}</span>
-                            <span class="item-quantity">
-                                ${isEquipped ? '✅ Одягнуто' : 'У власності'}
-                            </span>
-                            ${effectsHtml(skin.effects)}
-                        </div>
-                    </div>
-                    ${!isEquipped ? 
-                        `<button class="btn btn-primary" style="width: auto; padding: 8px 16px;" onclick="equipSkin('${skin.name}')">Одягнути</button>` : 
-                        `<button class="btn" disabled style="width: auto; padding: 8px 16px; background: #4caf50; color: white;" disabled>Одягнуто</button>`}
-                `;
-                container.appendChild(skinEl);
-            });
-        } else {
-            // User has no skins - show default classic skin
-            container.innerHTML = `
-                <div class="my-skin-item rarity-common">
-                    <div class="item-info">
-                        <span class="item-icon">🐷</span>
-                        <div class="item-details">
-                            <span class="item-name">🐷 Класичний</span>
-                            <span class="item-quantity">✅ Одягнуто (за замовчуванням)</span>
-                            ${effectsHtml(['👀 Лише вигляд, без бонусів'])}
-                        </div>
-                    </div>
-                    <button class="btn" disabled style="width: auto; padding: 8px 16px; background: #4caf50; color: white;" disabled>Одягнуто</button>
-                </div>
-            `;
-        }
-    } catch (error) {
-        console.error('Error loading my skins:', error);
-    }
-}
-
-async function loadLeaderboard() {
-    try {
-        const chatId = userData.chat_id || null;
-        
-        console.log('Loading leaderboard for chat:', chatId);
-        
-        // Load chat top - only if chatId is valid
-        if (!chatId || chatId === 0) {
-            document.getElementById('chatTop').innerHTML = '<div style="padding: 20px; text-align: center; color: var(--tg-theme-hint-color);">Обери чат</div>';
-            return;
-        }
-        
-        const chatResponse = await apiFetch(`${API_BASE}/leaderboard/chat?chat_id=${chatId}`);
-        const chatData = await chatResponse.json();
-        
-        console.log('Chat leaderboard response:', chatData);
-
-        const chatContainer = document.getElementById('chatTop');
-        chatContainer.innerHTML = '';
-
-        if (chatData.success && chatData.data.length > 0) {
-            chatData.data.slice(0, 10).forEach((player, index) => {
-                const playerEl = document.createElement('div');
-                playerEl.className = 'leaderboard-item';
-                
-                // Use skin icon if equipped, otherwise default pig
-                const skinIcon = player.skin_icon || '🐷';
-                const username = player.username || `ID ${player.user_id}`;
-                
-                playerEl.innerHTML = `
-                    <span class="rank ${index < 3 ? 'rank-' + (index + 1) : ''}">${index + 1}</span>
-                    <div class="leaderboard-info">
-                        <span class="leaderboard-avatar">${skinIcon}</span>
-                        <div class="leaderboard-details">
-                            <span class="leaderboard-name">${escapeHtml(player.name || 'Невідомо')} ${player.badge ? `<span class="lb-badge">${escapeHtml(player.badge)}</span>` : ''}<span class="lb-user">${escapeHtml(username)}</span></span>
-                            <span class="leaderboard-value">${player.weight} кг</span>
-                        </div>
-                    </div>
-                `;
-                chatContainer.appendChild(playerEl);
-            });
-        } else {
-            chatContainer.innerHTML = '<div style="padding: 20px; text-align: center; color: var(--tg-theme-hint-color);">Немає гравців в цьому чаті</div>';
-        }
-    } catch (error) {
-        console.error('Error loading leaderboard:', error);
-    }
-}
-
-async function loadGlobalLeaderboard() {
-    try {
-        console.log('Loading global leaderboard...');
-        
-        // Load global top
-        const globalResponse = await apiFetch(`${API_BASE}/leaderboard/global`);
-        const globalData = await globalResponse.json();
-        
-        console.log('Global leaderboard response:', globalData);
-
-        const globalContainer = document.getElementById('globalTop');
-        globalContainer.innerHTML = '';
-
-        if (globalData.success && globalData.data.length > 0) {
-            globalData.data.slice(0, 10).forEach((player, index) => {
-                const playerEl = document.createElement('div');
-                playerEl.className = 'leaderboard-item';
-                
-                // Use skin icon if equipped, otherwise default pig
-                const skinIcon = player.skin_icon || '🐷';
-                const username = player.username || `ID ${player.user_id}`;
-                
-                playerEl.innerHTML = `
-                    <span class="rank ${index < 3 ? 'rank-' + (index + 1) : ''}">${index + 1}</span>
-                    <div class="leaderboard-info">
-                        <span class="leaderboard-avatar">${skinIcon}</span>
-                        <div class="leaderboard-details">
-                            <span class="leaderboard-name">${escapeHtml(player.name || 'Невідомо')} ${player.badge ? `<span class="lb-badge">${escapeHtml(player.badge)}</span>` : ''}<span class="lb-user">${escapeHtml(username)}</span></span>
-                            <span class="leaderboard-value">${player.weight} кг</span>
-                        </div>
-                    </div>
-                `;
-                globalContainer.appendChild(playerEl);
-            });
-            console.log(`Loaded ${globalData.data.length} players to global leaderboard`);
-        } else {
-            globalContainer.innerHTML = '<div style="padding: 20px; text-align: center; color: var(--tg-theme-hint-color);">Немає гравців</div>';
-            console.log('Global leaderboard is empty');
-        }
-    } catch (error) {
-        console.error('Error loading global leaderboard:', error);
-    }
-}
-
-// Feed cooldown state, filled by loadUserData()
-let feedState = { hasHryak: false, nextFeedAt: 0, skew: 0 };
-let feeding = false;
-let feedReadyTimeout = null;
-
-// Seconds left until the pig can be fed, using the server clock
 function feedSecondsLeft() {
     if (!feedState.nextFeedAt) return 0;
-    const serverNow = Date.now() / 1000 + feedState.skew;
-    return Math.max(0, Math.ceil(feedState.nextFeedAt - serverNow));
+    return Math.max(0, Math.ceil(feedState.nextFeedAt - Date.now() / 1000 - feedState.skew));
 }
 
-function feedWaitText(seconds) {
-    const totalMin = Math.ceil(seconds / 60);
-    const h = Math.floor(totalMin / 60);
-    const m = totalMin % 60;
-    return h > 0 ? `⏳ Через ${h} год ${m} хв` : `⏳ Через ${m} хв`;
-}
-
-// Sync the big button in the pig card and the Telegram MainButton
-function updateFeedButtons() {
-    const btn = document.getElementById('feedBtn');
-    if (!btn) return;
-
-    if (!feedState.hasHryak) {
-        btn.style.display = 'none';
-        tg.MainButton.hide();
-        return;
-    }
-    btn.style.display = '';
-
+// Кнопки годування і таймер. Рахується в телефоні, без запитів.
+function tick() {
+    if (!feedState.loaded) return;
     const left = feedSecondsLeft();
-    let text = '🍽️ Нагодувати';
-    let mainText = '🍽️ НАГОДУВАТИ ХРЯКА';
-    let enabled = !feeding;
-    if (left > 0) {
-        text = mainText = feedWaitText(left);
-        enabled = false;
-        // Re-enable right when the cooldown ends, not up to 30 s later
-        clearTimeout(feedReadyTimeout);
-        if (left <= 30) feedReadyTimeout = setTimeout(updateFeedButtons, left * 1000 + 500);
-    }
-
-    if (btn.dataset.label !== text) {
-        btn.dataset.label = text;
-        btn.textContent = text;
-    }
-    btn.disabled = !enabled;
-
-    tg.MainButton.setText(mainText);
-    if (enabled) {
-        tg.MainButton.setParams({ color: tg.themeParams.button_color || '#667eea' });
-        tg.MainButton.enable();
-    } else {
-        tg.MainButton.setParams({ color: tg.themeParams.hint_color || '#8b8b9e' });
-        tg.MainButton.disable();
-    }
-    tg.MainButton.show();
+    ['feedBtn', 'todayFeedBtn'].forEach(id => {
+        show(id, feedState.hasHryak && (id === 'feedBtn' || left === 0));
+        setText(id, left > 0 ? `⏳ Через ${hmText(left)}` : '🍽️ Нагодувати');
+        $(id).disabled = left > 0 || busy.has('feed');
+    });
+    setText('todayFeed', !feedState.hasHryak ? '🐷 Спочатку заведи хряка на вкладці «Профіль»'
+        : left > 0 ? `🍽 Нагодувати можна через ${hmText(left)}` : '🍽 Хряк голодний!');
 }
 
 function feedHryak() {
-    if (feeding || !feedState.hasHryak || feedSecondsLeft() > 0) return;
-    feeding = true;  // block double taps while the confirm and the request are open
-    updateFeedButtons();
-
-    const finish = () => {
-        feeding = false;
-        updateFeedButtons();
-    };
-
-    try {
-        tg.showConfirm('Нагодувати хряка?', async (confirm) => {
-            if (!confirm) {
-                finish();
-                return;
-            }
-            showLoading(true);
-            try {
-                const response = await apiFetch(`${API_BASE}/feed`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        user_id: userData.id,
-                        chat_id: userData.chat_id || -1
-                    })
-                });
-
-                const data = await response.json();
-
-                if (data.success) {
-                    const d = data.data;
-                    const extra = (d.extra || []).length ? '\n\n' + d.extra.join('\n') : '';
-                    const msg = `Вага: ${d.old_weight} → ${d.new_weight} кг (${d.change >= 0 ? '+' : ''}${d.change})` + extra;
-                    showResultSheet('🍽️ Хряк наївся!', msg);
-                } else {
-                    toast(data.message || 'Не вийшло нагодувати, спробуй ще раз', 'error');
-                }
-            } catch (error) {
-                console.error('Error feeding:', error);
-                toast('Не вийшло нагодувати, спробуй ще раз', 'error');
-            } finally {
-                showLoading(false);
-                feeding = false;
-                await loadUserData();  // updates the card and the cooldown timer
-                updateFeedButtons();   // also when the reload failed
-                refreshNyEvent();      // feeding can give snowflakes
-            }
-        });
-    } catch (error) {
-        // showConfirm is missing or another popup is already open
-        console.error('Error opening feed confirm:', error);
-        finish();
-    }
+    if (!feedState.hasHryak || feedSecondsLeft() > 0) return;
+    act('feed', $('feedBtn'), async () => {
+        tick();
+        const res = await api('/feed', {});
+        if (res.success) {
+            const d = res.data;
+            openSheet('🍽️ Хряк наївся!', [`Вага: ${d.old_weight} → ${d.new_weight} кг (${signed(d.change)})`, ...(d.extra || [])].join('\n\n'));
+        } else {
+            toast(res.message || 'Не вийшло нагодувати, спробуй ще раз', 'error');
+        }
+        await loadUserData();
+        loadTab(currentTab);
+    }).then(tick);
 }
 
 // ⚡ Кілька енергетиків за раз: кожен енергетик одразу годує хряка
@@ -826,624 +391,435 @@ const ENERGY_PACKS = [1, 5, 10];
 const ENERGY_MAX = 1000;
 let energyHave = 0;
 let energyQty = 1;
-let usingEnergy = false;
-
-function clampEnergy(value) {
-    const n = Math.floor(Number(value));
-    const max = Math.max(1, Math.min(energyHave, ENERGY_MAX));
-    if (!Number.isFinite(n) || n < 1) return 1;
-    return Math.min(n, max);
-}
 
 function setEnergyQty(qty, fromInput) {
-    energyQty = clampEnergy(qty);
-    const input = document.getElementById('energyQty');
-    if (input && !fromInput) input.value = energyQty;
-    document.querySelectorAll('#energyChips .qty-chip').forEach(chip => {
-        const v = chip.dataset.qty === 'all' ? energyHave : Number(chip.dataset.qty);
-        chip.classList.toggle('active', v === energyQty);
-    });
-    const btn = document.getElementById('energyBtn');
-    if (btn) {
-        btn.textContent = `⚡ Використати ×${energyQty}`;
-        btn.disabled = usingEnergy || energyHave < 1;
-    }
+    const n = Math.floor(Number(qty));
+    energyQty = Number.isFinite(n) && n > 0 ? Math.min(n, Math.max(1, Math.min(energyHave, ENERGY_MAX))) : 1;
+    if (!fromInput) $('energyQty').value = energyQty;
+    document.querySelectorAll('#energyChips .qty-chip').forEach(c => c.classList.toggle('active', Number(c.dataset.qty) === energyQty));
+    setText('energyBtn', `⚡ Використати ×${energyQty}`);
 }
 
 function updateEnergyPanel(have) {
-    energyHave = Math.max(0, Number(have) || 0);
-    const panel = document.getElementById('energyPanel');
-    if (!panel) return;
-    if (!feedState.hasHryak || energyHave < 1) {
-        panel.style.display = 'none';
-        return;
-    }
-    panel.style.display = '';
-    document.getElementById('energyCount').textContent = energyHave;
-    const input = document.getElementById('energyQty');
-    if (input) input.max = Math.min(energyHave, ENERGY_MAX);
-    const chips = document.getElementById('energyChips');
-    const packs = ENERGY_PACKS.filter(q => q <= energyHave);
-    let html = packs.map(q => `<button type="button" class="qty-chip" data-qty="${q}">×${q}</button>`).join('');
-    if (energyHave > 1 && !packs.includes(energyHave)) {
-        html += `<button type="button" class="qty-chip" data-qty="all">Всі ×${energyHave}</button>`;
-    }
-    chips.innerHTML = html;
-    chips.querySelectorAll('.qty-chip').forEach(chip => {
-        chip.addEventListener('click', () => setEnergyQty(chip.dataset.qty === 'all' ? energyHave : chip.dataset.qty));
-    });
-    setEnergyQty(energyQty);
+    energyHave = have;
+    show('energyPanel', have > 0);
+    if (!have) return;
+    setText('energyCount', fmtNum(have));
+    const all = Math.min(have, ENERGY_MAX);
+    const packs = ENERGY_PACKS.filter(q => q <= have);
+    setHtml($('energyChips'), packs.map(q => `<button type="button" class="qty-chip" data-qty="${q}">×${q}</button>`).join('') +
+        (packs.includes(all) ? '' : `<button type="button" class="qty-chip" data-qty="${all}">Всі</button>`));
+    if (document.activeElement !== $('energyQty')) setEnergyQty(energyQty);
 }
 
 function setupEnergyPanel() {
-    const panel = document.getElementById('energyPanel');
-    if (!panel) return;
-    panel.querySelectorAll('.qty-step').forEach(step => {
-        step.addEventListener('click', () => setEnergyQty(energyQty + Number(step.dataset.step)));
+    $('energyPanel').addEventListener('click', (e) => {
+        const chip = e.target.closest('.qty-chip'), step = e.target.closest('.qty-step');
+        if (chip) setEnergyQty(chip.dataset.qty);
+        if (step) setEnergyQty(energyQty + Number(step.dataset.step));
     });
-    const input = document.getElementById('energyQty');
-    input.addEventListener('input', () => {
-        if (input.value === '') return;
-        setEnergyQty(input.value, true);
-    });
-    input.addEventListener('blur', () => setEnergyQty(input.value || 1));
-    document.getElementById('energyBtn').addEventListener('click', () => useEnergy(energyQty));
+    $('energyQty').addEventListener('input', (e) => { if (e.target.value !== '') setEnergyQty(e.target.value, true); });
+    $('energyQty').addEventListener('blur', (e) => setEnergyQty(e.target.value));
+    $('energyBtn').addEventListener('click', () => act('energy', $('energyBtn'), useEnergy));
 }
 
-function useEnergy(qty) {
-    if (usingEnergy || !feedState.hasHryak || energyHave < 1) return;
-    qty = clampEnergy(qty);
+async function useEnergy() {
+    const qty = energyQty;
     const extraFree = feedSecondsLeft() <= 0 ? ' Хряка вже можна годувати, тож буде ще +1 звичайне годування.' : '';
-    usingEnergy = true;
-    setEnergyQty(qty);
-    const requestId = newRequestId();
-    const done = () => {
-        usingEnergy = false;
-        setEnergyQty(energyQty);
-    };
-    try {
-        tg.showConfirm(`Використати енергетиків: ${qty} і нагодувати хряка ${qty} разів?${extraFree}`, async (confirm) => {
-            if (!confirm) {
-                done();
-                return;
-            }
-            showLoading(true);
-            try {
-                const response = await apiFetch(`${API_BASE}/feed`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        user_id: userData.id,
-                        chat_id: userData.chat_id || -1,
-                        energy: qty,
-                        request_id: requestId
-                    })
-                });
-                const data = await response.json();
-                if (data.success) {
-                    const d = data.data;
-                    let msg = `Нагодовано разів: ${d.fed}\n`;
-                    msg += `⚡ Використано енергетиків: ${d.energy_used}${d.free ? ' (+1 звичайне годування)' : ''}. Залишилось: ${d.energy_left}\n`;
-                    msg += `Вага: ${d.old_weight} → ${d.new_weight} кг (${d.change >= 0 ? '+' : ''}${d.change})\n`;
-                    if (d.fed > 1) msg += `Найкраще годування: ${d.best >= 0 ? '+' : ''}${d.best} кг, найгірше: ${d.worst >= 0 ? '+' : ''}${d.worst} кг\n`;
-                    msg += `💰 Нагорода: +${d.coins} монет, +${d.xp} XP`;
-                    if ((d.extra || []).length) msg += '\n\n' + d.extra.join('\n');
-                    showResultSheet('⚡ Хряк наївся!', msg);
-                } else if (!data.duplicate) {
-                    toast(data.message || 'Не вийшло нагодувати, спробуй ще раз', 'error');
-                }
-            } catch (error) {
-                console.error('Error using energy:', error);
-                toast('Не вийшло нагодувати, спробуй ще раз', 'error');
-            } finally {
-                showLoading(false);
-                usingEnergy = false;
-                await loadUserData();
-                setEnergyQty(energyQty);
-                loadInventory();
-                refreshNyEvent();
-            }
-        });
-    } catch (error) {
-        console.error('Error opening energy confirm:', error);
-        done();
+    if (!await confirmTg(`Використати енергетиків: ${qty}?${extraFree}`)) return;
+    const res = await api('/feed', { energy: qty, request_id: newRequestId() });
+    if (res.success) {
+        const d = res.data;
+        const lines = [`Нагодовано разів: ${d.fed}`,
+            `⚡ Використано енергетиків: ${d.energy_used}${d.free ? ' (+1 звичайне годування)' : ''}. Залишилось: ${d.energy_left}`,
+            `Вага: ${d.old_weight} → ${d.new_weight} кг (${signed(d.change)})`];
+        if (d.fed > 1) lines.push(`Найкраще годування: ${signed(d.best)} кг, найгірше: ${signed(d.worst)} кг`);
+        lines.push(`💰 Нагорода: +${d.coins} монет, +${d.xp} XP`);
+        openSheet('⚡ Хряк наївся!', lines.join('\n') + (d.extra || []).map(x => '\n\n' + x).join(''));
+    } else if (!res.duplicate) {
+        toast(res.message || 'Не вийшло нагодувати, спробуй ще раз', 'error');
     }
+    await loadUserData();
+    loadTab(currentTab);
 }
 
-function clampQty(value) {
-    const n = Math.floor(Number(value));
-    if (!Number.isFinite(n) || n < 1) return 1;
-    return Math.min(n, SHOP_MAX_QTY);
+// 🎄 Новорічна драбина
+let ny = null;
+
+async function refreshNyEvent() {
+    const res = await api('/ny-event');
+    if (res.success) renderNyEvent(res.data);
 }
 
-function setShopQty(itemEl, qty, fromInput) {
-    qty = clampQty(qty);
-    itemEl.dataset.qty = String(qty);
-    const input = itemEl.querySelector('.qty-input');
-    if (input && !fromInput) input.value = qty;
-    itemEl.querySelectorAll('.qty-chip').forEach(chip => {
-        chip.classList.toggle('active', Number(chip.dataset.qty) === qty);
+function renderNyEvent(data) {
+    ny = data && data.active ? data : null;
+    show('nyEvent', !!ny);
+    if (!ny) return;
+    const marks = { claimed: '✅', ready: '🎁', locked: '🔒' };
+    setHtml($('nyEvent'), `
+        <h3>🎄 Новорічний івент</h3>
+        <p class="line">❄️ Твої сніжинки: ${ny.flakes}</p>
+        ${ny.tiers.map(t => `<div class="ny-tier ny-${t.state} nt">${marks[t.state]} ${t.need} ❄️ → ${escapeHtml(t.label)}</div>`).join('')}
+        ${ny.tiers.some(t => t.state === 'ready') ? '<button class="btn btn-primary" onclick="claimNy(this)">🎁 Забрати мої нагороди</button>' : ''}`);
+}
+
+function claimNy(button) {
+    act('ny', button, async () => {
+        const res = await api('/ny-claim', {});
+        if (res.success && res.got && res.got.length) {
+            openSheet('🎉 Нагороди отримано', res.got.map(g => '• ' + g).join('\n') + '\n\n' + 'Скін можна одягнути у вкладці «Інвентар».');
+        } else {
+            toast(res.success ? '❄️ Поки нічого забрати.' : res.message || 'Не вдалося забрати нагороди', res.success ? 'info' : 'error');
+        }
+        refreshAll();
+        refreshNyEvent();
     });
-    updateShopTotal(itemEl);
 }
 
-function updateShopTotal(itemEl) {
-    const qty = clampQty(itemEl.dataset.qty);
-    const price = Number(itemEl.dataset.price) || 0;
-    const total = qty * price;
-    const totalEl = itemEl.querySelector('.qty-total');
-    const btn = itemEl.querySelector('.buy-btn');
-    const short = currentCoins !== null && total > currentCoins;
-    if (totalEl) {
-        totalEl.textContent = `Разом: 💰 ${total}` + (short ? ` · не вистачає: ${total - currentCoins}` : '');
-        totalEl.classList.toggle('short', short);
+// ============================================
+// 📅 Сьогодні
+// ============================================
+async function loadToday() {
+    tick();
+    const res = await load('/today');
+    if (!res) return;
+    if (!res.success) {
+        if (!$('todayQuests')._html) failBox($('todayQuests'), res.message, loadToday);
+        return;
     }
-    if (btn) btn.textContent = qty > 1 ? `Купити ×${qty}` : 'Купити';
+    const d = res.data;
+
+    if (d.daily) {
+        setText('todayDaily', d.daily.ready ? `🎁 Щоденний бонус чекає! Стрік: ${d.daily.streak}`
+            : `🎁 Щоденний бонус через ${hmText(d.daily.left)}. Стрік: ${d.daily.streak}`);
+    }
+    show('todayDailyBtn', !!(d.daily && d.daily.ready));
+
+    const marks = { claimed: '✅', ready: '🎁', open: '⬜' };
+    setHtml($('todayQuests'), (d.quests || []).map(q => `
+        <div class="today-item">
+            <div class="nt">${marks[q.state]} <b>${escapeHtml(q.name)}</b>: ${escapeHtml(q.desc)}</div>
+            ${bar(q.progress, q.target)}<div class="small">${q.progress}/${q.target}</div>
+        </div>`).join('') || '<div class="small">Квестів сьогодні немає</div>');
+
+    setHtml($('todayWeek'), (d.week || []).map(w => `
+        <div class="today-item">
+            <div class="nt">${w.done ? '✅' : '⬜'} ${escapeHtml(w.title)}</div>
+            ${bar(w.progress, w.target)}<div class="small">${w.progress}/${w.target}. <span>Нагорода:</span> <span class="nt">${escapeHtml(w.reward)}</span></div>
+        </div>`).join('') + `<div class="small">${d.week_all_done ? '✅' : '🏆'} <span>За всі три:</span> <span class="nt">${escapeHtml(d.week_all_reward)}</span></div>`);
+
+    if (d.boss) {
+        const left = d.boss.ready ? '' : `<div class="small">Наступний удар через ${hmText(d.boss.left)}</div>`;
+        setHtml($('todayBoss'), `<span class="nt">${escapeHtml(splitIcon(d.boss.name).name)}</span> <span>(рівень ${d.boss.level})</span>
+            ${bar(d.boss.health, d.boss.max_health, 'hp')}<div class="small">❤️ ${fmtNum(d.boss.health)}/${fmtNum(d.boss.max_health)}</div>${left}`);
+    } else {
+        setHtml($('todayBoss'), 'Зараз немає боса.');
+    }
+    show('todayBossBtn', !!(d.boss && d.boss.ready && feedState.hasHryak));
+
+    show('todayTitlesBlock', !!d.titles);
+    if (d.titles) {
+        const row = (label, who, why) => `<div>${label} <span class="nt"><b>${escapeHtml(who)}</b> ${escapeHtml(why)}</span></div>`;
+        setHtml($('todayTitles'), row('🏅 Герой дня:', d.titles.hero, d.titles.hero_reason) + row('🤡 Лох дня:', d.titles.loser, d.titles.loser_reason));
+    }
+}
+
+// ============================================
+// 🏪 Магазин
+// ============================================
+const SHOP_PACKS = [1, 5, 10];
+const SHOP_MAX_QTY = 100;
+const clampQty = (v) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(n, SHOP_MAX_QTY) : 1; };
+
+async function loadShop() {
+    const box = $('shopItems');
+    const res = await api('/shop');
+    if (!res.success) {
+        if (!box.querySelector('.shop-item')) failBox(box, res.message, loadShop);
+        return;
+    }
+    const changed = setHtml(box, res.data.map(item => {
+        const v = splitIcon(item.name);
+        return `
+        <div class="shop-item" data-id="${escapeHtml(item.item_id)}" data-price="${Number(item.price)}" data-name="${escapeHtml(v.name)}" data-qty="1">
+            <div class="item-top">
+                <div class="icon">${v.icon}</div>
+                <div class="item-text"><div class="name nt">${escapeHtml(v.name)}</div>${effectsHtml(item.effects)}</div>
+                <div class="price">💰 ${fmtNum(item.price)}</div>
+            </div>
+            <div class="qty-row">
+                <div class="qty-stepper">
+                    <button type="button" class="qty-step" data-step="-1" aria-label="Менше">−</button>
+                    <input class="qty-input" type="number" inputmode="numeric" min="1" max="${SHOP_MAX_QTY}" value="1" aria-label="Кількість">
+                    <button type="button" class="qty-step" data-step="1" aria-label="Більше">+</button>
+                </div>
+                <div class="qty-chips">${SHOP_PACKS.map(q => `<button type="button" class="qty-chip" data-qty="${q}">×${q}</button>`).join('')}</div>
+            </div>
+            <button class="btn btn-primary buy-btn">Купити</button>
+        </div>`;
+    }).join(''));
+    if (changed) document.querySelectorAll('#shopItems .shop-item').forEach(el => setShopQty(el, 1));
+}
+
+function setShopQty(el, qty, fromInput) {
+    qty = clampQty(qty);
+    el.dataset.qty = qty;
+    if (!fromInput) el.querySelector('.qty-input').value = qty;
+    el.querySelectorAll('.qty-chip').forEach(c => c.classList.toggle('active', Number(c.dataset.qty) === qty));
+    updateShopTotal(el);
+}
+
+// Кнопка одразу каже, скільки це коштує або скільки монет бракує
+function updateShopTotal(el) {
+    const total = Number(el.dataset.qty) * Number(el.dataset.price);
+    const lack = currentCoins === null ? 0 : total - currentCoins;
+    const btn = el.querySelector('.buy-btn');
+    const label = lack > 0 ? `Бракує ${fmtNum(lack)} монет` : `Купити за ${fmtNum(total)} монет`;
+    if (btn._label !== label) {
+        btn._label = label;
+        btn.textContent = label;
+    }
+    btn.disabled = lack > 0 || busy.has('buy:' + el.dataset.id);
 }
 
 function updateShopTotals() {
     document.querySelectorAll('#shopItems .shop-item').forEach(updateShopTotal);
+    document.querySelectorAll('#shopSkins [data-buy-skin]').forEach(b => { b.disabled = currentCoins !== null && Number(b.dataset.price) > currentCoins; });
 }
 
-function bindShopItem(itemEl, item) {
-    itemEl.querySelectorAll('.qty-chip').forEach(chip => {
-        chip.addEventListener('click', () => setShopQty(itemEl, chip.dataset.qty));
+function setupShop() {
+    const box = $('shopItems');
+    box.addEventListener('click', (e) => {
+        const el = e.target.closest('.shop-item');
+        if (!el) return;
+        const chip = e.target.closest('.qty-chip'), step = e.target.closest('.qty-step');
+        if (chip) setShopQty(el, chip.dataset.qty);
+        if (step) setShopQty(el, Number(el.dataset.qty) + Number(step.dataset.step));
+        if (e.target.closest('.buy-btn')) act('buy:' + el.dataset.id, e.target.closest('.buy-btn'), () => buyItem(el)).then(updateShopTotals);
     });
-    itemEl.querySelectorAll('.qty-step').forEach(step => {
-        step.addEventListener('click', () => setShopQty(itemEl, clampQty(itemEl.dataset.qty) + Number(step.dataset.step)));
+    box.addEventListener('input', (e) => { if (e.target.value !== '') setShopQty(e.target.closest('.shop-item'), e.target.value, Number(e.target.value) <= SHOP_MAX_QTY); });
+    box.addEventListener('focusout', (e) => { if (e.target.matches('.qty-input')) setShopQty(e.target.closest('.shop-item'), e.target.value); });
+
+    $('shopSkins').addEventListener('click', (e) => {
+        const buy = e.target.closest('[data-buy-skin]');
+        const wear = e.target.closest('[data-equip]');
+        if (buy) act('skin', buy, () => buySkin(buy)).then(updateShopTotals);
+        if (wear) act('skin', wear, () => equipSkin(wear.dataset.equip));
+        if (e.target.closest('[data-stars]')) { starsCat = 'skins'; selectTab('stars'); }
+        if (e.target.closest('[data-ny]')) claimNy(e.target.closest('[data-ny]'));
     });
-    const input = itemEl.querySelector('.qty-input');
-    if (input) {
-        input.addEventListener('input', () => {
-            if (input.value === '') return;
-            const n = Math.floor(Number(input.value));
-            if (n > SHOP_MAX_QTY) input.value = SHOP_MAX_QTY;
-            setShopQty(itemEl, input.value, true);
-        });
-        input.addEventListener('blur', () => setShopQty(itemEl, input.value || 1));
-    }
-    itemEl.querySelector('.buy-btn').addEventListener('click', () => {
-        buyItem(item.item_id, item.price, clampQty(itemEl.dataset.qty), item.name);
-    });
-    updateShopTotal(itemEl);
 }
 
-function newRequestId() {
-    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
-    return Date.now().toString(36) + Math.random().toString(36).slice(2);
-}
-
-async function buyItem(itemId, price, quantity = 1, name = '') {
-    if (buyingItems.has(itemId)) return;
-    quantity = clampQty(quantity);
-    const total = price * quantity;
-    const question = quantity > 1
-        ? `Купити ${quantity} × ${name}? Разом: ${total} монет`
-        : `Купити предмет за ${price} монет?`;
-    buyingItems.add(itemId);
-    const requestId = newRequestId();
-    try {
-        tg.showConfirm(question, async (confirm) => {
-            if (!confirm) {
-                buyingItems.delete(itemId);
-                return;
-            }
-            showLoading(true);
-            try {
-                const requestBody = {
-                    user_id: userData.id,
-                    chat_id: userData.chat_id || -1,  // Ensure chat_id is set
-                    item_id: itemId,
-                    quantity: quantity,
-                    request_id: requestId
-                };
-
-                const response = await apiFetch(`${API_BASE}/buy-item`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(requestBody)
-                });
-
-                const data = await response.json();
-
-                if (data.success) {
-                    if (typeof data.balance === 'number') {
-                        currentCoins = data.balance;
-                        document.getElementById('coins').textContent = data.balance;
-                    }
-                    toast(quantity > 1 ? `Куплено ×${quantity}. Витрачено: ${data.total ?? total} монет` : 'Куплено!', 'success');
-                    loadUserData();
-                    loadInventory();
-                } else if (!data.duplicate) {
-                    toast(data.message || 'Не вийшло купити, спробуй ще раз', 'error');
-                }
-            } catch (error) {
-                console.error('Error buying item:', error);
-                toast('Не вийшло купити, спробуй ще раз', 'error');
-            } finally {
-                showLoading(false);
-                buyingItems.delete(itemId);
-            }
-        });
-    } catch (error) {
-        // showConfirm is missing or another popup is already open
-        console.error('Error opening buy confirm:', error);
-        buyingItems.delete(itemId);
+async function buyItem(el) {
+    const qty = clampQty(el.dataset.qty);
+    const total = qty * Number(el.dataset.price);
+    if (!await confirmTg(`Купити ${el.dataset.name} ×${qty}? Разом: ${total} монет`)) return;
+    const res = await api('/buy-item', { item_id: el.dataset.id, quantity: qty, request_id: newRequestId() });
+    if (res.success) {
+        toast(`Куплено ×${qty}. Витрачено: ${res.total ?? total} монет`, 'success');
+        await loadUserData();
+    } else if (!res.duplicate) {
+        toast(res.message || 'Не вийшло купити, спробуй ще раз', 'error');
     }
 }
 
-async function buySkin(skinName, price) {
-    tg.showConfirm(`Купити скін за ${price} монет?`, async (confirm) => {
-        if (confirm) {
-            showLoading(true);
+function skinButton(skin, mine) {
+    const own = mine[skin.name];
+    if (own) {
+        return own.equipped ? '<button class="btn" disabled>✅ Одягнуто</button>'
+            : `<button class="btn btn-secondary" data-equip="${escapeHtml(skin.name)}">Одягнути</button>`;
+    }
+    if (skin.rarity === 'stars') return '<button class="btn btn-stars" data-stars>⭐ У донаті</button>';
+    if (skin.rarity === 'event') {
+        const tier = ny && ny.tiers.find(t => t.skin === skin.name);
+        if (tier && tier.state === 'ready') return `<button class="btn btn-primary" data-ny>🎁 Забрати за ${tier.need} ❄️</button>`;
+        return tier ? `<button class="btn" disabled>🔒 ${ny.flakes}/${tier.need} ❄️</button>` : '<button class="btn" disabled>🎄 Лише за івент</button>';
+    }
+    return `<button class="btn btn-primary" data-buy-skin="${escapeHtml(skin.name)}" data-price="${Number(skin.price)}">Купити</button>`;
+}
 
-            try {
-                const requestBody = {
-                    user_id: userData.id,
-                    chat_id: userData.chat_id || -1,  // Ensure chat_id is set
-                    skin_name: skinName
-                };
-                
-                console.log('Buying skin:', requestBody);
+async function loadSkins() {
+    const box = $('shopSkins');
+    const [res, my] = await Promise.all([api('/skins'), load('/my-skins'), refreshNyEvent()]);
+    if (!my) return;
+    if (!res.success) {
+        if (!box.querySelector('.skin-item')) failBox(box, res.message, loadSkins);
+        return;
+    }
+    const mine = Object.fromEntries((my.data || []).map(s => [s.name, s]));
+    setHtml(box, res.data.map(skin => `
+        <div class="skin-item rarity-${escapeHtml(skin.rarity)}">
+            <div class="icon">${escapeHtml(skin.icon)}</div>
+            <div class="name nt">${escapeHtml(splitIcon(skin.display_name).name)}</div>
+            ${effectsHtml(skin.effects)}
+            <div class="price">${skin.rarity === 'event' ? '❄️' : skin.rarity === 'stars' ? '⭐' : '💰 ' + fmtNum(skin.price)}</div>
+            ${skinButton(skin, mine)}
+        </div>`).join(''));
+    updateShopTotals();
+}
 
-                const response = await apiFetch(`${API_BASE}/buy-skin`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(requestBody)
-                });
+async function buySkin(button) {
+    const price = Number(button.dataset.price);
+    if (!await confirmTg(`Купити скін за ${price} монет?`)) return;
+    const res = await api('/buy-skin', { skin_name: button.dataset.buySkin });
+    toast(res.success ? 'Куплено! Скін можна одягнути.' : res.message || 'Не вийшло купити, спробуй ще раз', res.success ? 'success' : 'error');
+    await Promise.all([loadUserData(), loadSkins()]);
+}
 
-                const data = await response.json();
-                console.log('Buy skin response:', data);
+async function equipSkin(name) {
+    const res = await api('/equip-skin', { skin_name: name });
+    toast(res.success ? 'Одягнуто!' : res.message || 'Не вийшло одягнути, спробуй ще раз', res.success ? 'success' : 'error');
+    await loadUserData();
+    loadTab(currentTab);
+}
 
-                if (data.success) {
-                    toast('Куплено!', 'success');
-                    loadUserData();
-                    loadMySkins();
-                } else {
-                    toast(data.message || 'Не вийшло купити, спробуй ще раз', 'error');
-                }
-            } catch (error) {
-                console.error('Error buying skin:', error);
-                toast('Не вийшло купити, спробуй ще раз', 'error');
-            } finally {
-                showLoading(false);
-            }
-        }
+// ============================================
+// 🎒 Інвентар
+// ============================================
+function itemRow(icon, name, sub, effects, tail) {
+    return `<div class="row"><div class="icon">${escapeHtml(icon)}</div>
+        <div class="item-text"><div class="name nt">${escapeHtml(name)}</div>${sub ? `<div class="small nt">${escapeHtml(sub)}</div>` : ''}${effectsHtml(effects)}</div>${tail}</div>`;
+}
+
+async function loadInventory() {
+    const box = $('inventoryItems');
+    const res = await load('/inventory');
+    if (!res) return;
+    if (!res.success) {
+        if (!box.querySelector('.row')) failBox(box, res.message, loadInventory);
+        return;
+    }
+    const useBtn = (id) => `<button class="btn btn-primary btn-small" data-use="${escapeHtml(id)}">Використати</button>`;
+    const items = (res.data || []).map(i => {
+        const v = splitIcon(i.name, i.icon);
+        return itemRow(v.icon, `${v.name} ×${i.quantity}`, '', i.effects, useBtn(i.item_id));
+    });
+    const loot = (res.loot_items || []).map(i => {
+        const v = splitIcon(i.title || i.item_name);
+        return itemRow(v.icon, `${v.name} ×${i.quantity}`, i.usable ? '' : [i.type_name, i.bonus].filter(Boolean).join(', '), i.effects, i.usable ? useBtn(i.item_name) : '');
+    });
+    setHtml(box, items.join('') + (loot.length ? '<div class="list-head">⚔️ Предмети з боїв/трейдів</div>' + loot.join('') : '') ||
+        '<div class="empty">Інвентар порожній. Предмети продаються в магазині.<button class="btn btn-secondary" onclick="selectTab(\'shop\')">🏪 Магазин</button></div>');
+}
+
+async function loadMySkins() {
+    const box = $('mySkins');
+    const res = await load('/my-skins');
+    if (!res) return;
+    if (!res.success) {
+        if (!box.querySelector('.row')) failBox(box, res.message, loadMySkins);
+        return;
+    }
+    setHtml(box, (res.data || []).map(s => itemRow(s.icon, splitIcon(s.display_name).name, '', s.effects,
+        s.equipped ? '<span class="state">✅ Одягнуто</span>' : `<button class="btn btn-secondary btn-small" data-equip="${escapeHtml(s.name)}">Одягнути</button>`)).join('') ||
+        '<div class="empty">Скінів поки немає</div>');
+}
+
+function setupInventory() {
+    $('inventory').addEventListener('click', (e) => {
+        const use = e.target.closest('[data-use]'), wear = e.target.closest('[data-equip]');
+        if (use) act('use', use, () => useItem(use.dataset.use));
+        if (wear) act('skin', wear, () => equipSkin(wear.dataset.equip));
     });
 }
 
 async function useItem(itemId) {
     // ⚡ Енергетики використовуються пачкою з картки хряка (вкладка «Профіль»)
-    if (itemId === 'energy' && feedState.hasHryak && energyHave > 0) {
-        const homeTab = document.querySelector('.tab-btn[data-tab="profile"]');
-        if (homeTab) homeTab.click();
-        const panel = document.getElementById('energyPanel');
-        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (itemId === 'energy' && energyHave > 0) {
+        selectTab('profile');
+        $('energyPanel').scrollIntoView({ block: 'center' });
         return;
     }
-    try {
-        const requestBody = {
-            user_id: userData.id,
-            chat_id: userData.chat_id || -1,
-            item_id: itemId
-        };
-        
-        console.log('Using item:', requestBody);
-
-        const response = await apiFetch(`${API_BASE}/use-item`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(requestBody)
-        });
-
-        const data = await response.json();
-        console.log('Use item response:', data);
-
-        if (data.success) {
-            toast('Використано!', 'success');
-            loadUserData();
-            loadInventory();
-        } else {
-            toast(data.message || 'Не вийшло використати, спробуй ще раз', 'error');
-        }
-    } catch (error) {
-        console.error('Error using item:', error);
-        toast('Не вийшло використати, спробуй ще раз', 'error');
-    }
+    const res = await api('/use-item', { item_id: itemId });
+    toast(res.success ? 'Використано!' : res.message || 'Не вийшло використати, спробуй ще раз', res.success ? 'success' : 'error');
+    await Promise.all([loadUserData(), loadInventory()]);
 }
-
-async function equipSkin(skinName) {
-    try {
-        const requestBody = {
-            user_id: userData.id,
-            chat_id: userData.chat_id || -1,  // Ensure chat_id is set
-            skin_name: skinName
-        };
-        
-        console.log('Equipping skin:', requestBody);
-
-        const response = await apiFetch(`${API_BASE}/equip-skin`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(requestBody)
-        });
-
-        const data = await response.json();
-        console.log('Equip skin response:', data);
-
-        if (data.success) {
-            toast('Одягнуто!', 'success');
-            loadUserData();
-            loadMySkins();
-        } else {
-            toast(data.message || 'Помилка', 'error');
-        }
-    } catch (error) {
-        console.error('Error equipping skin:', error);
-        toast('Помилка', 'error');
-    }
-}
-
-async function openCommand(command) {
-    // Execute command via API
-    try {
-        const commandPath = command.startsWith('/') ? command.substring(1) : command;
-        
-        const response = await apiFetch(`${API_BASE}/execute`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                user_id: userData.id,
-                chat_id: userData.chat_id || -1,
-                command: commandPath
-            })
-        });
-        
-        const data = await response.json();
-        
-        if (data.success) {
-            showResultSheet(command, data.message || 'Готово');
-            loadUserData();
-        } else {
-            tg.showAlert(`${command}\n\n❌ ${data.message || 'Помилка!'}`);
-        }
-    } catch (error) {
-        console.error('Error executing command:', error);
-        tg.showAlert(`${command}\n\n❌ Команда не спрацювала, спробуй ще раз`);
-    }
-}
-
-// Shows the command's real answer inside the app (quests, daily bonus, achievements, boss)
-function showResultSheet(title, text) {
-    let sheet = document.getElementById('resultSheet');
-    if (!sheet) {
-        sheet = document.createElement('div');
-        sheet.id = 'resultSheet';
-        sheet.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:1000;display:flex;align-items:flex-end;';
-        sheet.innerHTML = `
-            <div style="background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#000);width:100%;max-height:80vh;overflow:auto;border-radius:16px 16px 0 0;padding:16px;">
-                <div id="resultSheetTitle" style="font-weight:600;margin-bottom:8px;"></div>
-                <div id="resultSheetText" style="white-space:pre-wrap;font-size:14px;line-height:1.4;"></div>
-                <button class="btn btn-primary" style="margin-top:12px;width:100%;" id="resultSheetClose">Закрити</button>
-            </div>`;
-        document.body.appendChild(sheet);
-        sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.style.display = 'none'; });
-        document.getElementById('resultSheetClose').addEventListener('click', () => { sheet.style.display = 'none'; });
-    }
-    document.getElementById('resultSheetTitle').textContent = title;
-    document.getElementById('resultSheetText').textContent = text;
-    sheet.style.display = 'flex';
-    if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
-}
-
-// Bottom nav buttons handlers
-function openMenu() {
-    openCommand('/menu');
-}
-
-function openHelp() {
-    openCommand('/help');
-}
-
-function openBoss() {
-    openCommand('/boss');
-}
-
-// Action buttons handlers
-function openQuests() {
-    openCommand('/quests');
-}
-
-function openDaily() {
-    openCommand('/daily');
-}
-
-function openAchievements() {
-    openCommand('/achievements');
-}
-
-function openGrow() {
-    openCommand('/grow');
-}
-
-function showLoading(show) {
-    const loading = document.getElementById('loading');
-    if (show) {
-        loading.classList.add('active');
-    } else {
-        loading.classList.remove('active');
-    }
-}
-
-// Handle visibility change
-document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
-        loadUserData();
-    }
-});
-
-// Chat Selector Functions
-async function loadUserChats() {
-    if (!userData.id) return;
-
-    try {
-        const response = await apiFetch(`${API_BASE}/user-chats?user_id=${userData.id}`);
-        const data = await response.json();
-
-        const chatSelect = document.getElementById('chatSelect');
-        const chatSelector = document.getElementById('chatSelector');
-
-        if (data.success && data.data.length > 0) {
-            chatSelector.style.display = 'block';
-
-            data.data.forEach(chat => {
-                const option = document.createElement('option');
-                option.value = chat.chat_id;
-                option.textContent = `${chat.hryak_name || 'Хряк'} (Чат ${chat.chat_id})`;
-                chatSelect.appendChild(option);
-            });
-
-            chatSelect.addEventListener('change', (e) => {
-                userData.chat_id = Number(e.target.value);
-                console.log('✅ Chat changed to:', userData.chat_id);
-                // Reload all data for new chat
-                loadUserData();
-                loadTabData(currentTab || 'profile');
-            });
-
-            // Set default chat
-            if (data.data.length > 0) {
-                userData.chat_id = data.data[0].chat_id;
-                chatSelect.value = data.data[0].chat_id;
-                console.log('Default chat set to:', userData.chat_id);
-            }
-        } else {
-            console.log('No chats found for user');
-        }
-    } catch (error) {
-        console.error('Error loading chats:', error);
-    }
-}
-
-// Track current tab
-let currentTab = 'profile';
-
-
-// ---------- 📅 Вкладка «Сьогодні» ----------
-function hmText(seconds) {
-    const totalMin = Math.ceil(seconds / 60);
-    const h = Math.floor(totalMin / 60);
-    const m = totalMin % 60;
-    return h > 0 ? `${h} год ${m} хв` : `${m} хв`;
-}
-
-function progressBar(p, t) {
-    const pct = t > 0 ? Math.round(Math.min(p, t) / t * 100) : 0;
-    return `<div class="today-bar"><div class="today-bar-fill" style="width:${pct}%"></div></div>`;
-}
-
-async function loadToday() {
-    const feedEl = document.getElementById('todayFeed');
-    if (!feedEl) return;
-    if (!feedState.hasHryak) {
-        feedEl.textContent = '🐷 Спочатку заведи хряка: /grow';
-    } else {
-        const left = feedSecondsLeft();
-        feedEl.textContent = left > 0 ? `🍽 Нагодувати можна через ${hmText(left)}` : '🍽 Хряк голодний, тисни кнопку внизу!';
-    }
-    try {
-        const chatId = userData.chat_id || -1;
-        const response = await apiFetch(`${API_BASE}/today?chat_id=${chatId}`);
-        const res = await response.json();
-        if (!res.success) return;
-        const d = res.data;
-
-        const dailyEl = document.getElementById('todayDaily');
-        const dailyBtn = document.getElementById('todayDailyBtn');
-        if (d.daily) {
-            dailyEl.textContent = d.daily.ready
-                ? `🎁 Щоденний бонус чекає! Стрік: ${d.daily.streak}`
-                : `🎁 Щоденний бонус через ${hmText(d.daily.left)}. Стрік: ${d.daily.streak}`;
-            dailyBtn.disabled = !d.daily.ready;
-        }
-
-        document.getElementById('todayQuests').innerHTML = (d.quests || []).map(q => {
-            const mark = q.state === 'claimed' ? '✅' : q.state === 'ready' ? '🎁' : '⬜';
-            return `<div class="today-item"><div>${mark} <b>${escapeHtml(q.name)}</b>: ${escapeHtml(q.desc)}</div>
-                    ${progressBar(q.progress, q.target)}<div class="today-small">${q.progress}/${q.target}</div></div>`;
-        }).join('') || '<div class="today-small">Квестів сьогодні немає</div>';
-
-        const weekHtml = (d.week || []).map(w => `<div class="today-item"><div>${w.done ? '✅' : '⬜'} ${escapeHtml(w.title)}</div>
-                ${progressBar(w.progress, w.target)}<div class="today-small">${w.progress}/${w.target}. Нагорода: ${escapeHtml(w.reward)}</div></div>`).join('');
-        document.getElementById('todayWeek').innerHTML = weekHtml +
-            `<div class="today-small">${d.week_all_done ? '✅' : '🏆'} За всі три: ${escapeHtml(d.week_all_reward || '')}</div>`;
-
-        const bossEl = document.getElementById('todayBoss');
-        const bossBtn = document.getElementById('todayBossBtn');
-        if (d.boss) {
-            bossEl.innerHTML = `${escapeHtml(d.boss.name)} (рівень ${d.boss.level}): ❤️ ${d.boss.health}/${d.boss.max_health}` +
-                progressBar(d.boss.health, d.boss.max_health) +
-                (d.boss.ready ? '' : `<div class="today-small">Наступний удар через ${hmText(d.boss.left)}</div>`);
-            bossBtn.disabled = !d.boss.ready || !feedState.hasHryak;
-            bossBtn.style.display = '';
-        } else {
-            bossEl.textContent = 'Зараз немає боса.';
-            bossBtn.style.display = 'none';
-        }
-
-        const tBlock = document.getElementById('todayTitlesBlock');
-        if (d.titles) {
-            document.getElementById('todayTitles').innerHTML =
-                `🏅 Герой дня: <b>${escapeHtml(d.titles.hero)}</b> ${escapeHtml(d.titles.hero_reason)}<br>` +
-                `🤡 Лох дня: <b>${escapeHtml(d.titles.loser)}</b> ${escapeHtml(d.titles.loser_reason)}`;
-            tBlock.style.display = '';
-        } else {
-            tBlock.style.display = 'none';
-        }
-    } catch (error) {
-        console.error('Error loading today:', error);
-    }
-}
-
 
 // ============================================
-// ✨ Дрібниці інтерфейсу: числа, вібрація, сповіщення
+// 🏆 Топ
 // ============================================
-function fmtNum(n) {
-    return (Number(n) || 0).toLocaleString('uk-UA').replace(/\u00a0/g, ' ');
+async function loadTop(boxId, path, emptyText) {
+    const box = $(boxId);
+    const res = await load(path);
+    if (!res) return;
+    if (!res.success) {
+        if (!box.querySelector('.row')) failBox(box, res.message, () => loadTop(boxId, path, emptyText));
+        return;
+    }
+    setHtml(box, (res.data || []).slice(0, 10).map((p, i) => `
+        <div class="row nt ${Number(p.user_id) === tgUser.id ? 'me' : ''}">
+            <span class="rank ${i < 3 ? 'top' : ''}">${['🥇', '🥈', '🥉'][i] || i + 1}</span>
+            <div class="icon">${escapeHtml(p.skin_icon || '🐷')}</div>
+            <div class="item-text"><div class="name">${escapeHtml(p.name || '?')} ${escapeHtml(p.badge || '')}</div>${p.username ? `<div class="small">${escapeHtml(p.username)}</div>` : ''}</div>
+            <b>${fmtNum(p.weight)} ${escapeHtml(window.webappI18n.translate('кг'))}</b>
+        </div>`).join('') || `<div class="empty">${emptyText}</div>`);
 }
 
-function haptic(kind) {
-    const h = tg.HapticFeedback;
-    if (!h) return;
-    try {
-        if (kind === 'selection') h.selectionChanged();
-        else if (kind === 'success' || kind === 'error' || kind === 'warning') h.notificationOccurred(kind);
-        else h.impactOccurred(kind || 'light');
-    } catch (e) { /* немає вібрації */ }
+// ============================================
+// Команди бота і вікно з відповіддю
+// ============================================
+function runCommand(command, button) {
+    return act('cmd', button, async () => {
+        const res = await api('/execute', { command });
+        if (res.success) {
+            const text = plain(res.message || '');
+            const [first, ...rest] = text.split('\n');
+            const body = rest.join('\n').trim();
+            openSheet(body ? first.replace(/:$/, '') : '', body || first);
+        } else {
+            toast(res.message || 'Команда не спрацювала, спробуй ще раз', 'error');
+        }
+        await loadUserData();
+        loadTab(currentTab);
+    });
 }
 
-// Коротке сповіщення внизу екрана замість вікна, яке треба закривати
-function toast(message, kind = 'info') {
-    const box = document.getElementById('toasts');
-    if (!box) { tg.showAlert(message); return; }
-    const el = document.createElement('div');
-    el.className = `toast toast-${kind}`;
-    el.textContent = message;
-    box.appendChild(el);
-    haptic(kind === 'error' ? 'error' : kind === 'success' ? 'success' : 'light');
-    requestAnimationFrame(() => el.classList.add('show'));
-    setTimeout(() => {
-        el.classList.remove('show');
-        setTimeout(() => el.remove(), 300);
-    }, kind === 'error' ? 4000 : 2600);
+// Розмітка повідомлень Telegram тут зайва: лишаємо сам текст
+function plain(text) {
+    return text.replace(/<\/?(b|i|u|s|code|pre|a)(\s[^>]*)?>/gi, '')
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+        .replace(/^(\s*)_(.+)_\s*$/gm, '$1$2')
+        .replace(/^(\p{Extended_Pictographic}\ufe0f?) \1 /gmu, '$1 ').trim();
 }
 
-function renderUserBadge(icon) {
-    const el = document.getElementById('userBadge');
-    if (!el) return;
-    el.textContent = icon || '';
-    el.style.display = icon ? 'inline-block' : 'none';
+function openSheet(title, text) {
+    const t = window.webappI18n.translate;
+    fillSheet(title, () => { $('resultSheetText').textContent = t(text); });
+    haptic('success');
+}
+
+function fillSheet(title, fill) {
+    $('resultSheetTitle').textContent = window.webappI18n.translate(title);
+    $('resultSheetTitle').style.display = title ? '' : 'none';
+    fill();
+    $('resultSheetText').scrollTop = 0;
+    $('resultSheet').style.display = '';
+    document.body.classList.add('locked');
+    if (tg.BackButton) tg.BackButton.show();
+}
+
+function closeSheet() {
+    $('resultSheet').style.display = 'none';
+    document.body.classList.remove('locked');
+    if (tg.BackButton) tg.BackButton.hide();
+}
+
+function setupSheet() {
+    $('resultSheet').addEventListener('click', (e) => { if (e.target === $('resultSheet')) closeSheet(); });
+    $('resultSheetClose').addEventListener('click', closeSheet);
+    if (tg.BackButton) tg.BackButton.onClick(closeSheet);
+}
+
+async function openHelp() {
+    const res = await api('/help');
+    if (!res.success) {
+        toast(res.message, 'error');
+        return;
+    }
+    fillSheet('❓ Допомога', () => {
+        $('resultSheetText').innerHTML = res.data.map(s => `<details><summary>${escapeHtml(s.title)}</summary>${s.commands.map(c =>
+            `<div class="help-cmd"><b>/${escapeHtml(c.cmd)}</b> ${escapeHtml(c.desc)}</div>`).join('')}</details>`).join('');
+    });
 }
 
 // ============================================
@@ -1451,139 +827,89 @@ function renderUserBadge(icon) {
 // ============================================
 let starsData = null;
 let starsCat = 'coins';
-let starsBusy = false;
 
 function setupStars() {
-    const tipBtn = document.getElementById('tipBtn');
-    if (tipBtn) tipBtn.addEventListener('click', () => {
-        const n = parseInt(document.getElementById('tipAmount').value, 10);
-        const min = starsData?.tip_min || 1, max = starsData?.tip_max || 10000;
-        if (!n || n < min || n > max) {
-            toast(`Сума: ${min}–${max} ⭐`, 'error');
-            return;
-        }
-        buyStars('tip', n);
+    $('tipBtn').addEventListener('click', () => {
+        const n = parseInt($('tipAmount').value, 10);
+        const min = (starsData && starsData.tip_min) || 1, max = (starsData && starsData.tip_max) || 10000;
+        if (!n || n < min || n > max) toast(`Сума: ${min}–${max} ⭐`, 'error');
+        else buyStars('tip', n, $('tipBtn'));
+    });
+    $('starsCats').addEventListener('click', (e) => {
+        const chip = e.target.closest('.chip');
+        if (!chip) return;
+        haptic('selection');
+        starsCat = chip.dataset.cat;
+        renderStars();
+    });
+    $('starsItems').addEventListener('click', (e) => {
+        const buy = e.target.closest('[data-buy]');
+        if (buy) buyStars(buy.dataset.buy, undefined, buy);
+    });
+    $('starsBadges').addEventListener('click', (e) => {
+        const pill = e.target.closest('.badge-pill');
+        if (pill) act('badge', pill, () => setBadge(pill.classList.contains('shown') ? '' : pill.dataset.badge));
     });
 }
 
 async function loadStars() {
-    try {
-        const chatId = userData.chat_id || -1;
-        const response = await apiFetch(`${API_BASE}/stars?chat_id=${chatId}`);
-        const data = await response.json();
-        if (!data.success) {
-            document.getElementById('starsItems').innerHTML = `<div class="empty-state">${escapeHtml(data.message || 'Магазин зараз не відкрився')}</div>`;
-            return;
-        }
-        starsData = data.data;
-        renderStars();
-    } catch (error) {
-        console.error('Error loading stars shop:', error);
-        document.getElementById('starsItems').innerHTML = '<div class="empty-state">Магазин зараз не відкрився. Спробуй ще раз.</div>';
+    const res = await load('/stars');
+    if (!res) return;
+    if (!res.success) {
+        if (!starsData) failBox($('starsItems'), res.message || 'Магазин зараз не відкрився', loadStars);
+        return;
     }
-}
-
-function selectStarsCat(cat) {
-    starsCat = cat;
-    if (starsData) renderStars();
+    starsData = res.data;
+    renderStars();
 }
 
 function renderStars() {
     const d = starsData;
-    document.getElementById('starsTotal').textContent = fmtNum(d.total_stars);
-
-    const badges = document.getElementById('starsBadges');
-    badges.innerHTML = d.badges.map(b => `
-        <button class="badge-pill ${b.owned ? 'owned' : 'locked'} ${b.shown ? 'shown' : ''}" data-badge="${escapeHtml(b.id)}" ${b.owned ? '' : 'disabled'}>
-            <span class="badge-icon">${escapeHtml(b.icon)}</span>
-            <span class="badge-name">${escapeHtml(b.name)}</span>
-            ${b.shown ? '<span class="badge-state">✓</span>' : (b.owned ? '' : '<span class="badge-state">🔒</span>')}
-        </button>`).join('');
-    badges.querySelectorAll('.badge-pill.owned').forEach(el => el.addEventListener('click', () => {
-        const id = el.dataset.badge;
-        const isShown = el.classList.contains('shown');
-        setBadge(isShown ? '' : id);
-    }));
-
-    const cats = document.getElementById('starsCats');
-    cats.innerHTML = d.categories.map(c => `<button class="chip ${c.id === starsCat ? 'active' : ''}" data-cat="${c.id}">${escapeHtml(c.title)}</button>`).join('');
-    cats.querySelectorAll('.chip').forEach(el => el.addEventListener('click', () => { haptic('selection'); selectStarsCat(el.dataset.cat); }));
-
+    if (!d) return;
+    setText('starsTotal', fmtNum(d.total_stars));
+    setHtml($('starsCats'), d.categories.map(c => `<button class="chip ${c.id === starsCat ? 'active' : ''}" data-cat="${escapeHtml(c.id)}">${escapeHtml(c.title)}</button>`).join(''));
     const cat = d.categories.find(c => c.id === starsCat) || d.categories[0];
-    const grid = document.getElementById('starsItems');
-    grid.innerHTML = cat.items.map(item => `
-        <div class="star-card ${item.owned ? 'owned' : ''}">
-            <div class="star-card-title">${escapeHtml(item.title)}</div>
-            <div class="star-card-desc">${escapeHtml(item.desc)}</div>
-            ${effectsHtml(item.effects)}
-            ${item.owned
-                ? '<button class="btn" disabled>✅ Уже є</button>'
-                : `<button class="btn btn-stars" data-buy="${escapeHtml(item.id)}">⭐ ${fmtNum(item.stars)}</button>`}
-        </div>`).join('');
-    grid.querySelectorAll('[data-buy]').forEach(el => el.addEventListener('click', () => buyStars(el.dataset.buy)));
-    document.getElementById('starsTip').style.display = starsCat === 'tips' ? 'block' : 'none';
-
-    const hist = document.getElementById('starsHistory');
-    hist.innerHTML = d.history.length ? d.history.map(o => `
-        <div class="stars-history-item">
-            <span>№${o.id} · ${escapeHtml(o.title)}</span>
-            <span class="${o.status === 'refunded' ? 'refunded' : ''}">${o.stars} ⭐${o.status === 'refunded' ? ' ↩️' : ''}</span>
-        </div>`).join('') : '<div class="empty-state">Покупок ще немає</div>';
+    setHtml($('starsItems'), cat.items.map(item => `
+        <div class="star-card">
+            <div class="name">${escapeHtml(item.title)}</div>
+            <div class="small">${escapeHtml(item.desc)}</div>
+            <div class="effects">${(item.effects || []).map(x => `<div class="effect">${escapeHtml(x)}</div>`).join('')}</div>
+            ${item.owned ? '<button class="btn" disabled>✅ Уже є</button>' : `<button class="btn btn-stars" data-buy="${escapeHtml(item.id)}">⭐ ${fmtNum(item.stars)}</button>`}
+        </div>`).join(''));
+    show('starsTip', starsCat === 'tips');
+    setHtml($('starsBadges'), d.badges.map(b => `
+        <button class="badge-pill ${b.shown ? 'shown' : ''}" data-badge="${escapeHtml(b.id)}" ${b.owned ? '' : 'disabled'}>${escapeHtml(b.icon)} <span>${escapeHtml(b.name)}</span>${b.shown ? ' ✓' : b.owned ? '' : ' 🔒'}</button>`).join(''));
+    setHtml($('starsHistory'), d.history.map(o => `
+        <div class="stat-row"><span>№${o.id} · ${escapeHtml(o.title)}</span><span class="${o.status === 'refunded' ? 'refunded' : ''}">${fmtNum(o.stars)} ⭐</span></div>`).join('') || '<div class="small">Покупок ще немає</div>');
 }
 
-async function buyStars(productId, stars) {
-    if (starsBusy) return;
+function buyStars(productId, stars, button) {
     if (!tg.openInvoice) {
         toast('Онови Telegram, щоб платити зірками', 'error');
         return;
     }
-    starsBusy = true;
-    haptic('medium');
-    try {
-        const response = await apiFetch(`${API_BASE}/stars/invoice`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ product_id: productId, chat_id: userData.chat_id || -1, stars })
-        });
-        const data = await response.json();
-        if (!data.success) {
-            toast(data.message || 'Не вдалося створити рахунок', 'error');
-            starsBusy = false;
+    act('stars', button, async () => {
+        const res = await api('/stars/invoice', { product_id: productId, stars });
+        if (!res.success) {
+            toast(res.message || 'Не вдалося створити рахунок', 'error');
             return;
         }
-        tg.openInvoice(data.link, (status) => {
-            starsBusy = false;
-            if (status === 'paid') {
-                toast('🎉 Дякуємо! Товар уже йде до тебе', 'success');
-                // Товар видається, коли Telegram повідомить бота про оплату: оновлюємо кілька разів
-                [1500, 4000, 8000].forEach(ms => setTimeout(() => { loadStars(); loadUserData(); }, ms));
-            } else if (status === 'failed') {
-                toast('Оплата не пройшла', 'error');
-            }
-        });
-    } catch (error) {
-        console.error('Error creating invoice:', error);
-        toast('Не вдалося створити рахунок', 'error');
-        starsBusy = false;
-    }
+        const status = await new Promise(resolve => tg.openInvoice(res.link, resolve));
+        if (status === 'paid') {
+            toast('🎉 Дякуємо! Товар уже йде до тебе', 'success');
+            // Товар видається, коли Telegram повідомить бота про оплату: оновлюємо кілька разів
+            [1500, 4000, 8000].forEach(ms => setTimeout(() => { loadStars(); loadUserData(); }, ms));
+        } else if (status === 'failed') {
+            toast('Оплата не пройшла', 'error');
+        }
+    });
 }
 
 async function setBadge(badgeId) {
-    try {
-        const response = await apiFetch(`${API_BASE}/stars/badge`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ badge_id: badgeId || null })
-        });
-        const data = await response.json();
-        if (data.success) {
-            toast(badgeId ? 'Значок показується біля імені' : 'Значок сховано', 'success');
-            loadStars();
-            loadUserData();
-        } else {
-            toast(data.message || 'Не вдалося змінити значок', 'error');
-        }
-    } catch (error) {
-        toast('Не вдалося змінити значок', 'error');
-    }
+    const res = await api('/stars/badge', { badge_id: badgeId || null });
+    if (res.success) toast(badgeId ? 'Значок показується біля імені' : 'Значок сховано', 'success');
+    else toast(res.message || 'Не вдалося змінити значок', 'error');
+    await Promise.all([loadStars(), loadUserData()]);
 }
+
+initApp();

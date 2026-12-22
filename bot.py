@@ -13563,12 +13563,33 @@ def ping():
 # ============================================
 # WEB APP ROUTES
 # ============================================
+import hashlib
 
 @flask_app.route('/webapp')
 @flask_app.route('/webapp/')
 def webapp_index():
-    """Головна сторінка Web App"""
-    return flask_app.send_static_file('webapp/index.html')
+    """Головна сторінка Web App. ?v=AUTO стає хешем файлів, тож телефон тримає їх у кеші до наступного оновлення."""
+    global _webapp_index_html
+    if _webapp_index_html is None:
+        root = os.path.join(flask_app.static_folder, 'webapp')
+        digest = hashlib.md5()
+        for name in ('style.css', 'i18n.js', 'app.js'):
+            with open(os.path.join(root, name), 'rb') as f:
+                digest.update(f.read())
+        with open(os.path.join(root, 'index.html'), encoding='utf-8') as f:
+            _webapp_index_html = f.read().replace('?v=AUTO', '?v=' + digest.hexdigest()[:10])
+    return _webapp_index_html, {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache'}
+
+
+_webapp_index_html = None
+
+
+@flask_app.after_request
+def webapp_cache_files(response):
+    """Файли застосунку з ?v=хеш не змінюються, тож удруге не вантажаться."""
+    if request.path.startswith('/webapp/') and request.args.get('v') and response.status_code == 200:
+        response.headers['Cache-Control'] = 'public, max-age=2592000, immutable'
+    return response
 
 @flask_app.route('/static/webapp/style.css')
 def webapp_style():
@@ -13596,7 +13617,6 @@ def webapp_app_alt():
 # WEB APP API ENDPOINTS
 # ============================================
 
-import hashlib
 import hmac
 
 def validate_telegram_init_data(init_data: str) -> dict | None:
@@ -13666,21 +13686,33 @@ _webapp_i18n_cache = {}
 
 
 def _webapp_i18n_table(lang):
-    """Словник для Web App: тексти сторінки + короткі фрази бота (предмети, скіни, помилки API)."""
+    """Словник сторінки Web App. Дані гри (предмети, скіни, квести) перекладає сервер, див. _webapp_tr."""
     if lang in _webapp_i18n_cache:
         return _webapp_i18n_cache[lang]
     table = {}
     try:
-        for k, v in (i18n._tables.get(lang) or {}).items():
-            if len(k) <= 80:
-                table[k] = v
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'locales', 'webapp.json')
         with open(path, encoding='utf-8') as f:
-            table.update(json.load(f).get(lang, {}))
+            table = json.load(f).get(lang, {})
     except Exception as e:
         logger.error(f"❌ Не вдалося зібрати словник Web App ({lang}): {e}")
     _webapp_i18n_cache[lang] = table
     return table
+
+
+def _webapp_tr(rows, *fields):
+    """Перекладає поля рядків (dict) мовою гравця з підпису запиту. Списки рядків теж."""
+    lang = i18n.get_lang(webapp_user_id())
+    if lang == i18n.DEFAULT_LANG:
+        return rows
+    for row in rows:
+        for f in fields:
+            v = row.get(f)
+            if isinstance(v, list):
+                row[f] = [i18n.translate(x, lang) for x in v]
+            elif v:
+                row[f] = i18n.translate(v, lang)
+    return rows
 
 
 @flask_app.route('/api/webapp/i18n', methods=['GET'])
@@ -13745,6 +13777,8 @@ def api_get_user():
         boss_stats = get_user_boss_stats(user_id, chat_id or -1)
         user_guild = get_user_guild(user_id, chat_id or -1)
         equipped_skin = get_user_equipped_skin(user_id, chat_id or -1)
+        if equipped_skin:
+            _webapp_tr([equipped_skin], 'display_name')
         
         # Get children count
         from db import get_children_count
@@ -13789,7 +13823,7 @@ def api_get_user():
         }), 200
     except Exception as e:
         logger.error(f"API /user error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/today', methods=['GET'])
 def api_webapp_today():
@@ -13845,7 +13879,7 @@ def api_webapp_today():
             'boss': boss, 'titles': titles, 'server_time': now}}), 200
     except Exception as e:
         logger.error(f"API /today error: {e}", exc_info=True)
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 
 def boss_attack_webapp(message):
@@ -13853,6 +13887,43 @@ def boss_attack_webapp(message):
     text, _ok = boss_attack_flow(message.from_user.id, message.chat.id,
                                  getattr(message.from_user, 'username', '') or '')
     bot.reply_to(message, text, parse_mode="Markdown")
+
+
+def webapp_chat_titles(chat_ids):
+    """{chat_id: назва групи} з таблиці bot_chats. Невідомі назви питає в Telegram у фоні, до наступного разу."""
+    chat_ids = [c for c in chat_ids if c != -1]
+    if not chat_ids:
+        return {}
+    rows = _db._q('SELECT chat_id, title FROM bot_chats WHERE chat_id = ANY(%s) AND title IS NOT NULL', (chat_ids,), 'all') or []
+    titles = {int(r[0]): r[1] for r in rows}
+    unknown = [c for c in chat_ids if c not in titles and time.time() - _webapp_title_asked.get(c, 0) > 86400]
+    if unknown:
+        _webapp_title_asked.update({c: time.time() for c in unknown})
+
+        def ask():
+            for c in unknown[:20]:
+                try:
+                    title = bot.get_chat(c).title
+                    if title:
+                        _db._q('''INSERT INTO bot_chats (chat_id, title, updated_at) VALUES (%s, %s, %s)
+                                  ON CONFLICT (chat_id) DO UPDATE SET title = EXCLUDED.title''', (c, title[:200], int(time.time())))
+                except Exception as e:
+                    logger.info(f"Назва чату {c} не отримана: {str(e)[:100]}")
+        Thread(target=ask, daemon=True).start()
+    return titles
+
+
+_webapp_title_asked = {}
+
+
+@flask_app.route('/api/webapp/help', methods=['GET'])
+def api_webapp_help():
+    """Розділи /help з командами для вікна «Допомога»."""
+    lang = i18n.get_lang(webapp_user_id())
+    return jsonify({'success': True, 'data': [
+        {'title': i18n.translate(title, lang),
+         'commands': [{'cmd': c, 'desc': i18n.translate(d, lang)} for c, d in cmds]}
+        for _key, title, cmds in HELP_SECTIONS]}), 200
 
 
 @flask_app.route('/api/webapp/user-chats', methods=['GET'])
@@ -13866,22 +13937,20 @@ def api_get_user_chats():
         # Хряки гравця з БД (кеш після перезапуску може бути неповним)
         chats = {}
         for h in list_hryaky(user_id=user_id):
-            if True:
-                chat_id = h.get('chat_id')
-                if chat_id and chat_id not in chats:
-                    chats[chat_id] = {
-                        'chat_id': chat_id,
-                        'chat_name': f'Чат {chat_id}',
-                        'hryak_name': h.get('name', 'Безіменний')
-                    }
-        
+            chat_id = h.get('chat_id')
+            if chat_id and chat_id not in chats:
+                chats[chat_id] = {'chat_id': chat_id, 'hryak_name': h.get('name', 'Безіменний')}
+        titles = webapp_chat_titles([c for c in chats if c < 0])
+        for chat_id, chat in chats.items():
+            chat['chat_title'] = titles.get(chat_id)
+
         return jsonify({
             'success': True,
             'data': list(chats.values())
         }), 200
     except Exception as e:
         logger.error(f"API /user-chats error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/shop', methods=['GET'])
 def api_get_shop():
@@ -13890,10 +13959,11 @@ def api_get_shop():
         items = get_shop_items()
         for item in items:
             item['effects'] = [item_info.item_effect_line(item)]
+        _webapp_tr(items, 'name', 'effects')
         return jsonify({'success': True, 'data': items}), 200
     except Exception as e:
         logger.error(f"API /shop error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/skins', methods=['GET'])
 def api_get_skins():
@@ -13902,10 +13972,11 @@ def api_get_skins():
         skins = get_all_skins()
         for skin in skins:
             skin['effects'] = item_info.skin_effect_lines(skin)
+        _webapp_tr(skins, 'display_name', 'effects')
         return jsonify({'success': True, 'data': skins}), 200
     except Exception as e:
         logger.error(f"API /skins error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/inventory', methods=['GET'])
 def api_get_inventory():
@@ -13921,13 +13992,20 @@ def api_get_inventory():
         for inv in inventory:
             src = shop.get(inv['item_id'])
             inv['effects'] = [item_info.item_effect_line(src)] if src else []
+        _webapp_tr(inventory, 'name', 'effects')
 
         # Also get user_items (loot/traded items)
         user_items_list = get_user_items(user_id, chat_id or -1)
 
-        # Add item_id as integer ID for loot items
+        # Предмет магазину, що прийшов трейдом, можна використати. Решта (зброя, броня) просто лежить
+        type_names = {'weapon': 'Зброя', 'armor': 'Броня', 'accessory': 'Аксесуар', 'consumable': 'Споживне', 'special': 'Особливе'}
         for item in user_items_list:
-            item['is_loot'] = True
+            src = shop.get(item['item_name']) if item['item_type'] == 'item' else None
+            item['usable'] = bool(src)
+            item['title'] = src['name'] if src else None
+            item['type_name'] = type_names.get(item['item_type'], 'Предмет')
+            item['effects'] = [item_info.item_effect_line(src)] if src else []
+        _webapp_tr(user_items_list, 'title', 'type_name', 'effects')
 
         return jsonify({
             'success': True,
@@ -13936,7 +14014,7 @@ def api_get_inventory():
         }), 200
     except Exception as e:
         logger.error(f"API /inventory error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/my-skins', methods=['GET'])
 def api_get_my_skins():
@@ -13950,10 +14028,11 @@ def api_get_my_skins():
         skins = get_user_skins(user_id, chat_id or -1)
         for skin in skins:
             skin['effects'] = item_info.skin_effect_lines(skin)
+        _webapp_tr(skins, 'display_name', 'effects')
         return jsonify({'success': True, 'data': skins}), 200
     except Exception as e:
         logger.error(f"API /my-skins error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/leaderboard/chat', methods=['GET'])
 def api_get_chat_leaderboard():
@@ -13975,7 +14054,7 @@ def api_get_chat_leaderboard():
         return jsonify({'success': True, 'data': chat_hryaky}), 200
     except Exception as e:
         logger.error(f"API /leaderboard/chat error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/leaderboard/global', methods=['GET'])
 def api_get_global_leaderboard():
@@ -13991,7 +14070,7 @@ def api_get_global_leaderboard():
         return jsonify({'success': True, 'data': all_hryaky}), 200
     except Exception as e:
         logger.error(f"API /leaderboard/global error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/feed', methods=['POST'])
 def api_feed_hryak():
@@ -14071,7 +14150,7 @@ def api_feed_hryak():
         }), 200
     except Exception as e:
         logger.error(f"API /feed error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/buy-item', methods=['POST'])
 def api_buy_item():
@@ -14127,7 +14206,7 @@ def api_buy_item():
                         'balance': res['balance'], 'item_name': res['item']['name']}), 200
     except Exception as e:
         logger.error(f"API /buy-item error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 
 _webapp_buy_ids = {}
@@ -14178,7 +14257,7 @@ def api_buy_skin():
 
         if not skin:
             logger.error(f"Skin not found: {skin_name}")
-            return jsonify({'success': False, 'message': 'Skin not found'}), 404
+            return jsonify({'success': False, 'message': 'Такого скіна немає'}), 404
 
         if skin.get('rarity') == EVENT_ONLY_RARITY:
             return jsonify({'success': False, 'message': 'Цей скін можна отримати лише за івент'}), 400
@@ -14190,18 +14269,18 @@ def api_buy_skin():
         logger.info(f"User coins: {currency['coins']}, skin price: {skin['price']}")
         
         if currency['coins'] < skin['price']:
-            return jsonify({'success': False, 'message': 'Not enough coins'}), 400
+            return jsonify({'success': False, 'message': 'Не вистачає монет'}), 400
 
         # Check if already has - use correct chat_id
         has = has_skin(user_id, chat_id, skin['id'])
         logger.info(f"Has skin {skin_name}: {has} (user_id={user_id}, chat_id={chat_id}, skin_id={skin['id']})")
         
         if has:
-            return jsonify({'success': False, 'message': 'Already owned'}), 400
+            return jsonify({'success': False, 'message': 'Цей скін у тебе вже є'}), 400
 
         # Buy skin (атомарне списання)
         if spend_coins(user_id, chat_id, skin['price']) is None:
-            return jsonify({'success': False, 'message': 'Not enough coins'}), 400
+            return jsonify({'success': False, 'message': 'Не вистачає монет'}), 400
         bought = buy_skin(user_id, chat_id, skin['id'])
         logger.info(f"Buy skin result: {bought}")
         
@@ -14214,7 +14293,7 @@ def api_buy_skin():
         return jsonify({'success': True}), 200
     except Exception as e:
         logger.error(f"API /buy-skin error: {e}", exc_info=True)
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/ny-event', methods=['GET'])
 def api_ny_event():
@@ -14233,7 +14312,7 @@ def api_ny_event():
         return jsonify({'success': True, 'data': {'active': True, 'flakes': flakes, 'tiers': tiers}}), 200
     except Exception as e:
         logger.error(f"API /ny-event error: {e}", exc_info=True)
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 
 @flask_app.route('/api/webapp/ny-claim', methods=['POST'])
@@ -14254,7 +14333,7 @@ def api_ny_claim():
         return jsonify({'success': True, 'got': [i18n.translate(g, lang) for g in got]}), 200
     except Exception as e:
         logger.error(f"API /ny-claim error: {e}", exc_info=True)
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 
 @flask_app.route('/api/webapp/equip-skin', methods=['POST'])
@@ -14287,14 +14366,14 @@ def api_equip_skin():
         skin = get_skin_by_name(skin_name)
 
         if not skin:
-            return jsonify({'success': False, 'message': 'Skin not found'}), 404
+            return jsonify({'success': False, 'message': 'Такого скіна немає'}), 404
 
         # Check if has - use correct chat_id
         has = has_skin(user_id, chat_id, skin['id'])
         logger.info(f"Has skin {skin_name}: {has}")
         
         if not has:
-            return jsonify({'success': False, 'message': 'You do not own this skin'}), 400
+            return jsonify({'success': False, 'message': 'Цього скіна в тебе ще немає'}), 400
 
         # Equip
         equip_skin(user_id, chat_id, skin['id'])
@@ -14303,7 +14382,7 @@ def api_equip_skin():
         return jsonify({'success': True}), 200
     except Exception as e:
         logger.error(f"API /equip-skin error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 
 # ============================================
@@ -14333,7 +14412,7 @@ def api_crypto_info():
         }), 200
     except Exception as e:
         logger.error(f"API /crypto-info error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/convert', methods=['POST'])
 def api_convert():
@@ -14371,7 +14450,7 @@ def api_convert():
             return jsonify({'success': False, 'message': result['message']}), 400
     except Exception as e:
         logger.error(f"API /convert error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/withdraw', methods=['POST'])
 def api_withdraw():
@@ -14443,7 +14522,7 @@ def api_withdraw():
         }), 200
     except Exception as e:
         logger.error(f"API /withdraw error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/transactions', methods=['GET'])
 def api_get_transactions():
@@ -14464,7 +14543,7 @@ def api_get_transactions():
         }), 200
     except Exception as e:
         logger.error(f"API /transactions error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/use-item', methods=['POST'])
 def api_use_item():
@@ -14507,14 +14586,16 @@ def api_use_item():
                             'energy_left': bres['energy_left'],
                             'change': bres['new_weight'] - bres['old_weight']}), 200
 
-        # Check if user has the item
-        if not has_item(user_id, chat_id, item_id):
-            return jsonify({'success': False, 'message': 'Item not found in inventory'}), 400
+        # Предмет може лежати і серед отриманих трейдом (user_items), як у /use
+        from_trade = not has_item(user_id, chat_id, item_id)
+        if from_trade and not any(i['item_type'] == 'item' and i['item_name'] == item_id and i['quantity'] > 0
+                                  for i in get_user_items(user_id, chat_id)):
+            return jsonify({'success': False, 'message': 'Цього предмета в тебе вже немає'}), 400
 
         # Get item
         item = get_item(item_id)
         if not item:
-            return jsonify({'success': False, 'message': 'Item not found'}), 404
+            return jsonify({'success': False, 'message': 'Предмет не знайдено'}), 404
 
         # Use item - handle each type
         if item_id == 'energy':
@@ -14525,7 +14606,7 @@ def api_use_item():
                 save_hryak_to_db(f"{chat_id}_{user_id}", hryak)
                 logger.info(f"Energy used: removed feed cooldown")
             else:
-                return jsonify({'success': False, 'message': 'No hryak'}), 400
+                return jsonify({'success': False, 'message': 'Спочатку заведи хряка'}), 400
         elif item_id == 'spermobak':
             # Remove trachen/breed cooldown
             from db import get_connection
@@ -14550,7 +14631,7 @@ def api_use_item():
                 conn.close()
                 logger.info(f"Spermobak used: affected {affected} rows")
             else:
-                return jsonify({'success': False, 'message': 'DB error'}), 500
+                return jsonify({'success': False, 'message': 'База даних не відповіла. Спробуй за хвилину.'}), 500
         elif item_id == 'pastors_milk':
             # Remove child train cooldown
             from db import get_connection
@@ -14570,7 +14651,7 @@ def api_use_item():
                 conn.close()
                 logger.info(f"Pastors milk used: affected {affected} rows")
             else:
-                return jsonify({'success': False, 'message': 'DB error'}), 500
+                return jsonify({'success': False, 'message': 'База даних не відповіла. Спробуй за хвилину.'}), 500
         elif item_id == 'vitamins':
             # Weight bonus
             hryak = get_hryak(user_id, chat_id)
@@ -14578,19 +14659,22 @@ def api_use_item():
                 hryak['weight'] += item['effect_value']
                 save_hryak_to_db(f"{chat_id}_{user_id}", hryak)
             else:
-                return jsonify({'success': False, 'message': 'No hryak'}), 400
+                return jsonify({'success': False, 'message': 'Спочатку заведи хряка'}), 400
         elif item_id in BUFF_ITEMS:
             buff, value, duration, _ = BUFF_ITEMS[item_id]
             set_buff(user_id, chat_id, buff, value, duration)
 
         # Remove item
-        remove_from_inventory(user_id, chat_id, item_id, 1)
+        if from_trade:
+            remove_user_item(user_id, chat_id, item_id, 1, item_type='item')
+        else:
+            remove_from_inventory(user_id, chat_id, item_id, 1)
         logger.info(f"Item used: {item_id}")
 
         return jsonify({'success': True}), 200
     except Exception as e:
         logger.error(f"API /use-item error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 @flask_app.route('/api/webapp/execute', methods=['POST'])
 def api_execute_command():
@@ -14660,7 +14744,7 @@ def api_execute_command():
             
     except Exception as e:
         logger.error(f"API /execute error: {e}")
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return jsonify({'success': False, 'message': 'Щось зламалося. Спробуй ще раз за хвилину.'}), 500
 
 # Перехоплення відповідей команд, запущених з веб-застосунку (лише в потоці запиту)
 _webapp_capture = threading.local()

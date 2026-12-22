@@ -123,6 +123,9 @@ client = B.flask_app.test_client()
 hdr = {"X-Telegram-Init-Data": init_data()}
 web_checks = [("GET", "/api/webapp/today?chat_id=-100500", None), ("GET", "/api/webapp/today?chat_id=111", None),
               ("GET", "/api/webapp/user?chat_id=-100500", None)]
+web_checks += [("GET", f"/api/webapp/{p}{'&' if '?' in p else '?'}chat_id=-100500", None)
+               for p in ("user-chats", "shop", "skins", "inventory", "my-skins", "help", "stars", "ny-event",
+                         "leaderboard/chat", "leaderboard/global")]
 web_checks += [("POST", "/api/webapp/execute", {"chat_id": -100500, "command": c})
                for c in ("daily", "quests", "week", "boss", "boss_attack", "menu")]
 # Веб-застосунок після вибору чату шле chat_id рядком

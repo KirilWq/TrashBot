@@ -75,6 +75,7 @@ db.add_coins(UID, GROUP, 43210, False)
 for it in db.get_shop_items():
     db.add_to_inventory(UID, GROUP, it['item_id'], 12 if it['item_id'] == 'energy' else 3)
 db.add_item_to_user(UID, GROUP, 'weapon', 'Iron tusk', 'rare', 'strength', 5)
+db.add_item_to_user(UID, GROUP, 'item', 'vitamins')
 if not db.get_active_boss():
     B.boss_spawn_next()
 db.day_titles(GROUP, db._kyiv_day(), lambda: ((2001, 'Oink'), (2002, 'Porky_99'), '', ''))
@@ -118,6 +119,7 @@ TG_STUB = r'''
     enable() { mb.isActive = true; return mb; }, disable() { mb.isActive = false; return mb; }, showProgress() { return mb; }, hideProgress() { return mb; } };
   const tg = { initData: cfg.initData, initDataUnsafe: { user: { id: %d, first_name: 'Kyrylo', username: 'tester_with_long_nick' } },
     themeParams: cfg.theme, colorScheme: cfg.scheme, platform: 'android', version: '8.0', viewportHeight: innerHeight, isExpanded: true,
+    BackButton: { show: rec('back-show'), hide: rec('back-hide'), onClick(f) { log.back = f; } },
     MainButton: mb, isVersionAtLeast: () => true, onEvent: (n, f) => { (log.ev = log.ev || {})[n] = f; }, offEvent() {},
     HapticFeedback: { impactOccurred: rec('haptic'), notificationOccurred: rec('haptic'), selectionChanged: rec('haptic') },
     expand: rec('expand'), ready: rec('ready'), close: rec('close'), setHeaderColor: rec('header'), setBackgroundColor: rec('bg'),
@@ -136,7 +138,7 @@ AUDIT = r'''
   const vis = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   const tag = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className && el.className.split ? '.' + el.className.trim().split(/\s+/).join('.') : '');
-  const scroller = el => el.closest('.tabs, .chips, .bottom-nav');
+  const scroller = el => el.closest('.tabs');
   const rgba = s => { const m = s.match(/rgba?\(([^)]+)\)/); if (!m) return null; const p = m[1].split(/[ ,\/]+/).map(Number); return [p[0], p[1], p[2], p[3] === undefined ? 1 : p[3]]; };
   const over = (a, b) => [0, 1, 2].map(i => a[i] * a[3] + b[i] * (1 - a[3])).concat(1);
   const lum = c => { const f = c.slice(0, 3).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2]; };
@@ -166,7 +168,7 @@ AUDIT = r'''
     if (!vis(el) || el.closest('.loading')) return;
     const r = el.getBoundingClientRect();
     if (!scroller(el) && (r.right > innerWidth + 1 || r.left < -1) && !out.wide.includes(tag(el))) out.wide.push(tag(el));
-    if (/^(BUTTON|SELECT|INPUT)$/.test(el.tagName) && Math.min(r.height, r.width) < 34) { const t = tag(el) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height); if (!out.small.includes(t)) out.small.push(t); }
+    if (/^(BUTTON|SELECT|INPUT)$/.test(el.tagName) && Math.min(r.height, r.width) < 38) { const t = tag(el) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height); if (!out.small.includes(t)) out.small.push(t); }
     const texts = [...el.childNodes].filter(n => n.nodeType === 3 && n.nodeValue.trim());
     if (!texts.length) return;
     const text = texts.map(n => n.nodeValue.trim()).join(' ');
@@ -177,7 +179,6 @@ AUDIT = r'''
     let fg = [rgba(s.webkitTextFillColor) || rgba(s.color)];
     if (fg[0][3] === 0 && s.backgroundImage !== 'none') fg = stops(s.backgroundImage);
     let op = 1; for (let e = el; e; e = e.parentElement) op *= Number(getComputedStyle(e).opacity);
-    if (el.closest(':disabled')) return;
     const bs = backs(el);
     const worst = Math.min(...fg.flatMap(f => bs.map(b => ratio(over([f[0], f[1], f[2], f[3] * op], b), b))));
     const big = parseFloat(s.fontSize) >= 18.6 || (parseFloat(s.fontSize) >= 14 && Number(s.fontWeight) >= 700);
@@ -214,7 +215,7 @@ with sync_playwright() as p:
         page.reqs = []
         page.on('pageerror', lambda e: page.js.append('JS: ' + str(e)[:200]))
         page.on('console', lambda m: page.js.append('console: ' + m.text[:200]) if m.type == 'error' else None)
-        page.on('request', lambda r: page.reqs.append(r.url.split('/', 3)[-1][:80]))
+        page.on('response', lambda r: page.reqs.append((r.url.split('/', 3)[-1][:80], int(r.headers.get('content-length') or 0) // 1024)))
         stub = TG_STUB % (json.dumps({'initData': init_data(), 'theme': THEMES[scheme], 'scheme': scheme}), UID)
         page.route('https://telegram.org/**', lambda r: r.fulfill(status=200, content_type='application/javascript', body=stub))
         page.t0 = time.time()
@@ -225,18 +226,24 @@ with sync_playwright() as p:
         page.click(f'.tab-btn[data-tab="{name}"]')
         page.wait_for_timeout(900)
 
-    # 1. Перше відкриття: хряк має з'явитися сам і швидко
-    page = open_app('uk', 'dark')
-    try:
-        page.wait_for_function("document.getElementById('hryakWeight').textContent.replace(/\\D/g,'') === '1234'", timeout=8000)
-        report['first_pig_sec'] = round(time.time() - page.t0, 2)
-    except Exception:
-        problems.append('first-open')
-        report['first-open'] = 'хряк не з\'явився за 8 с: ' + page.inner_text('#hryakName')
-    page.wait_for_timeout(500)
-    report['first_requests'] = page.reqs
-    page.screenshot(path=f'{SHOTS}/first-open.png')
-    page.context.close()
+    # 1. Перше і друге відкриття: хряк має з'явитися сам і швидко
+    for lang in ('uk', 'en'):
+        page = open_app(lang, 'dark')
+        for attempt in ('first', 'second'):
+            if attempt == 'second':
+                page.reqs.clear()
+                page.t0 = time.time()
+                page.reload()
+            try:
+                page.wait_for_function("document.getElementById('hryakWeight').textContent.replace(/\\D/g,'') === '1234'", timeout=8000)
+                report[f'{lang}-{attempt}-open'] = f"{time.time() - page.t0:.2f} с"
+            except Exception:
+                problems.append(f'{lang}-{attempt}-open')
+                report[f'{lang}-{attempt}-open'] = "хряк не з'явився за 8 с: " + page.inner_text('#hryakName')
+            page.wait_for_timeout(600)
+            report[f'{lang}-{attempt}-requests'] = [f'{u} {k} КБ' for u, k in page.reqs]
+            page.screenshot(path=f'{SHOTS}/{lang}-{attempt}-open.png')
+        page.context.close()
 
     # 2. Усі вкладки в темах і мовах
     for lang, scheme, width in (('uk', 'dark', 390), ('uk', 'light', 390), ('en', 'light', 390), ('ru', 'dark', 390), ('ru', 'light', 320)):
@@ -247,6 +254,12 @@ with sync_playwright() as p:
             key = f'{lang}-{scheme}-{width}-{t}'
             page.screenshot(path=f'{SHOTS}/{key}.png', full_page=True)
             note(key, page.evaluate(AUDIT, lang))
+            for i in range(1, page.locator('.chip').count() if t == 'stars' else 0):
+                page.locator('.chip').nth(i).click()
+                page.wait_for_timeout(150)
+                note(f'{key}-{i}', page.evaluate(AUDIT, lang))
+                if i == 2:
+                    page.screenshot(path=f'{SHOTS}/{key}-{i}.png', full_page=True)
         if page.js:
             problems.append(f'{lang}-{scheme} js')
             report[f'{lang}-{scheme} js'] = page.js[:6]
@@ -269,7 +282,7 @@ with sync_playwright() as p:
                 return
             seen = [c for c in page.evaluate('window.__tg.calls')[before:] if c[0] in ('alert', 'confirm', 'invoice')]
             toasts = page.eval_on_selector_all('.toast', 'els => els.map(e => e.textContent)')
-            sheet = page.evaluate("(() => { const s = document.getElementById('resultSheet'); return s && getComputedStyle(s).display !== 'none' ? s.innerText.slice(0, 400) : null; })()")
+            sheet = page.evaluate("(() => { const s = document.getElementById('resultSheet'); return s && getComputedStyle(s).display !== 'none' ? s.innerText.slice(0, 200) : null; })()")
             done[name] = {'tg': seen, 'toast': toasts, 'sheet': sheet}
             if shot:
                 page.screenshot(path=f'{SHOTS}/{lang}-{scheme}-act-{name}.png')
@@ -278,24 +291,44 @@ with sync_playwright() as p:
                 page.click('#resultSheetClose')
                 page.wait_for_timeout(400)
 
-        tab(page, 'profile')
-        step('feed', lambda: page.click('#feedBtn', timeout=3000), True)
-        step('energy', lambda: page.click('#energyBtn', timeout=3000), True)
-        for i, cmd in enumerate(('grow', 'daily', 'quests', 'achievements')):
-            step(cmd, lambda: page.locator('.action-btn').nth(i).click(timeout=3000), cmd in ('quests', 'achievements'))
-        for i, cmd in enumerate(('menu', 'help', 'boss')):
-            step(cmd, lambda: page.locator('.nav-btn').nth(i).click(timeout=3000), True)
         tab(page, 'today')
-        step('boss-hit', lambda: page.click('#todayBossBtn', timeout=3000), True)
+        if lang == 'uk':    # у другому проході хряк ситий, бонус забрано, бос на кулдауні
+            step('feed', lambda: page.click('#todayFeedBtn', timeout=3000), True)
+            step('daily', lambda: page.click('#todayDailyBtn', timeout=3000))
+            step('boss-hit', lambda: page.click('#todayBossBtn', timeout=3000), True)
+        tab(page, 'profile')
+        step('energy', lambda: page.click('#energyBtn', timeout=3000), True)
+        for cmd in ('quests', 'achievements', 'boss'):
+            step(cmd, lambda: page.click(f'[data-cmd="{cmd}"]', timeout=3000), True)
+
+        def helps():
+            page.click('#helpBtn', timeout=3000)
+            page.locator('summary').nth(1).click(timeout=3000)
+        step('help', helps, True)
         tab(page, 'shop')
-        step('buy-item', lambda: page.locator('.buy-btn').first.click(timeout=3000), True)
-        step('buy-skin', lambda: page.locator('#shopSkins .btn-primary').nth(1).click(timeout=3000))
-        step('buy-skin-dear', lambda: page.locator('#shopSkins .btn-primary').last.click(timeout=3000), True)
+
+        def five():
+            page.locator('.qty-chip[data-qty="5"]').first.click(timeout=3000)
+            page.locator('.buy-btn').first.click(timeout=3000)
+        step('buy-item', five, True)
+        step('buy-skin', lambda: page.locator('[data-buy-skin]').first.click(timeout=3000))
+        step('equip-shop', lambda: page.locator('#shopSkins [data-equip]').last.click(timeout=3000), True)
         tab(page, 'inventory')
-        step('use-item', lambda: page.locator('#inventoryItems .btn').nth(1).click(timeout=3000), True)
-        step('equip', lambda: page.locator('#mySkins .btn:not([disabled])').first.click(timeout=3000), True)
+        step('use-item', lambda: page.locator('[data-use]').nth(1).click(timeout=3000), True)
+        if lang == 'uk':
+            step('use-traded', lambda: page.locator('.list-head ~ .row [data-use]').first.click(timeout=3000))
+        step('equip', lambda: page.locator('#mySkins [data-equip]').first.click(timeout=3000))
+        step('use-energy', lambda: page.locator('[data-use="energy"]').click(timeout=3000), True)
         tab(page, 'stars')
-        step('invoice', lambda: page.locator('.star-card .btn-stars').first.click(timeout=3000))
+        step('invoice', lambda: page.locator('[data-buy]').first.click(timeout=3000))
+        step('badge', lambda: page.locator('.badge-pill').first.click(timeout=3000))
+        step('chat', lambda: page.select_option('#chatSelect', str(UID), timeout=3000))
+        if 'Homebody' not in page.inner_text('#hryakName') and page.evaluate("document.getElementById('hryakName').textContent") != 'Homebody':
+            problems.append(f'{lang} chat switch')
+        for name, d in done.items():
+            text = json.dumps(d, ensure_ascii=False)
+            if isinstance(d, dict) and ('<b>' in text or 'зламал' in text or 'broke' in text or not (d['tg'] or d['toast'] or d['sheet'] or name in ('chat', 'use-energy'))):
+                problems.append(f'{lang} {name}: відповідь')
         report[f'actions-{lang}'] = done
         if page.js:
             problems.append(f'actions-{lang} js')
@@ -307,10 +340,16 @@ with sync_playwright() as p:
     B.hryaky_data.clear()
     page = open_app('uk', 'light')
     page.wait_for_timeout(2500)
-    for t in ('profile', 'today'):
+    for t in TABS:
         tab(page, t)
         page.screenshot(path=f'{SHOTS}/newbie-{t}.png', full_page=True)
         note(f'newbie-{t}', page.evaluate(AUDIT, 'uk'))
+    tab(page, 'profile')
+    page.click('#growBtn')
+    page.wait_for_timeout(1500)
+    page.screenshot(path=f'{SHOTS}/newbie-grow.png')
+    if not db.list_hryaky(user_id=UID, chat_id=UID):
+        problems.append('newbie grow')
     page.context.close()
     browser.close()
 

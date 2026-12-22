@@ -2,263 +2,198 @@
 <html lang="uk">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Trash Bot - Web App</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>TrashBot</title>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="/webapp/style.css?v=stars1">
+    <script>
+        // Тема до першого малювання, щоб екран не блимав
+        (function () {
+            var tg = window.Telegram && window.Telegram.WebApp;
+            var light = tg && tg.initData ? tg.colorScheme === 'light' : matchMedia('(prefers-color-scheme: light)').matches;
+            document.documentElement.dataset.theme = light ? 'light' : 'dark';
+        })();
+    </script>
+    <link rel="stylesheet" href="/webapp/style.css?v=AUTO">
 </head>
 <body>
+    <div class="progress" id="loading" aria-hidden="true"></div>
+
     <div class="app">
-        <!-- Header -->
         <header class="header">
-            <div class="user-info">
-                <div class="avatar" id="userAvatar">👤</div>
+            <div class="header-row">
+                <div class="avatar nt" id="userAvatar">🐷</div>
                 <div class="user-details">
-                    <span class="username"><span id="username">Гравець</span> <span class="user-badge" id="userBadge"></span></span>
-                    <span class="level" id="userLevel">Рівень 1</span>
+                    <div class="username"><span class="nt" id="username">Гравець</span><span class="user-badge" id="userBadge"></span></div>
+                    <div class="level" id="userLevel">Рівень 1</div>
+                </div>
+                <div class="balance">
+                    <span class="pill">💰 <span id="coins">…</span></span>
+                    <span class="pill">⭐ <span id="xp">…</span></span>
                 </div>
             </div>
-            <div class="balance">
-                <span class="coins">💰 <span id="coins">0</span></span>
-                <span class="xp">⭐ <span id="xp">0</span>/100</span>
-                <div class="xp-bar" aria-hidden="true"><div class="xp-bar-fill" id="xpBar"></div></div>
-            </div>
+            <div class="xp-bar" aria-hidden="true"><div class="xp-bar-fill" id="xpBar"></div></div>
+            <select id="chatSelect" class="chat-select nt" aria-label="Обери чат" style="display:none"></select>
         </header>
 
-        <!-- Chat Selector -->
-        <div class="chat-selector" id="chatSelector" style="display: none;">
-            <select id="chatSelect" class="chat-select">
-                <option value="">Обери чат...</option>
-            </select>
-        </div>
-
-        <!-- Tabs Navigation -->
-        <nav class="tabs">
-            <button class="tab-btn" data-tab="today"><span>📅 Сьогодні</span></button>
-            <button class="tab-btn active" data-tab="profile"><span>🐷 Профіль</span></button>
-            <button class="tab-btn" data-tab="shop"><span>🏪 Магазин</span></button>
-            <button class="tab-btn" data-tab="inventory"><span>🎒 Інвентар</span></button>
-            <button class="tab-btn" data-tab="leaderboard"><span>🏆 Топ</span></button>
-            <button class="tab-btn tab-stars" data-tab="stars"><span>⭐ Донат</span></button>
-        </nav>
-
-        <!-- Content -->
         <main class="content">
-            <!-- Profile Tab -->
-            <div class="tab-content active" id="profile">
-                <div class="hryak-card">
+            <!-- Сьогодні -->
+            <section class="tab-content" id="today">
+                <div class="card">
+                    <h3>🍽 Годування і бонус</h3>
+                    <p id="todayFeed" class="line">…</p>
+                    <button class="btn btn-primary" id="todayFeedBtn" style="display:none">🍽️ Нагодувати</button>
+                    <p id="todayDaily" class="line"></p>
+                    <button class="btn btn-primary" id="todayDailyBtn" style="display:none">🎁 Забрати щоденний бонус</button>
+                </div>
+                <div class="card">
+                    <h3>📋 Квести на сьогодні</h3>
+                    <div id="todayQuests"><div class="skeleton"></div></div>
+                </div>
+                <div class="card">
+                    <h3>🎯 Тижнева мета</h3>
+                    <div id="todayWeek"><div class="skeleton"></div></div>
+                </div>
+                <div class="card">
+                    <h3>🐲 Бос</h3>
+                    <div id="todayBoss" class="line"><div class="skeleton"></div></div>
+                    <button class="btn btn-primary" id="todayBossBtn" style="display:none">⚔️ Вдарити боса</button>
+                </div>
+                <div class="card" id="todayTitlesBlock" style="display:none">
+                    <h3>🏅 Титули дня</h3>
+                    <div id="todayTitles" class="line"></div>
+                </div>
+            </section>
+
+            <!-- Хряк -->
+            <section class="tab-content active" id="profile">
+                <div class="card hryak-card">
                     <div class="hryak-avatar" id="hryakAvatar">🐷</div>
-                    <h2 id="hryakName">Безіменний Хряк</h2>
-                    <div class="stats-grid">
-                        <div class="stat-item">
-                            <span class="stat-label">Вага</span>
-                            <span class="stat-value" id="hryakWeight">0 кг</span>
-                        </div>
-                        <div class="stat-item">
-                            <span class="stat-label">Макс вага</span>
-                            <span class="stat-value" id="maxWeight">0 кг</span>
-                        </div>
-                        <div class="stat-item">
-                            <span class="stat-label">Нагодовано</span>
-                            <span class="stat-value" id="feedCount">0</span>
-                        </div>
-                        <div class="stat-item">
-                            <span class="stat-label">Скін</span>
-                            <span class="stat-value" id="equippedSkin">-</span>
-                        </div>
+                    <h2 id="hryakName" class="nt">…</h2>
+                    <p class="line" id="noHryakHint" style="display:none">Тут буде твій хряк. Годуй його кожні кілька годин, купуй скіни й бий босів.</p>
+                    <button class="btn btn-primary" id="growBtn" style="display:none">🐷 Завести хряка</button>
+                    <div class="stats-grid" id="hryakStats">
+                        <div class="stat-item"><span class="stat-label">Вага</span><span class="stat-value" id="hryakWeight">…</span></div>
+                        <div class="stat-item"><span class="stat-label">Макс вага</span><span class="stat-value" id="maxWeight">…</span></div>
+                        <div class="stat-item"><span class="stat-label">Нагодовано</span><span class="stat-value" id="feedCount">…</span></div>
+                        <div class="stat-item"><span class="stat-label">Скін</span><span class="stat-value nt" id="equippedSkin">…</span></div>
                     </div>
-                    <button class="btn btn-primary" id="feedBtn">🍽️ Нагодувати</button>
+                    <button class="btn btn-primary" id="feedBtn" style="display:none">🍽️ Нагодувати</button>
 
                     <!-- ⚡ Кілька енергетиків за раз: кожен одразу годує хряка -->
                     <div class="energy-panel" id="energyPanel" style="display:none">
                         <div class="energy-head">⚡ Енергетики: <b id="energyCount">0</b></div>
-                        <div class="energy-hint">Кожен енергетик одразу годує хряка ще раз</div>
-                        <div class="qty-chips" id="energyChips"></div>
-                        <div class="qty-stepper">
-                            <button type="button" class="qty-step" data-step="-1" aria-label="Менше">−</button>
-                            <input class="qty-input" id="energyQty" type="number" inputmode="numeric" min="1" value="1" aria-label="Кількість">
-                            <button type="button" class="qty-step" data-step="1" aria-label="Більше">+</button>
+                        <div class="small">Кожен енергетик одразу годує хряка ще раз</div>
+                        <div class="qty-row">
+                            <div class="qty-stepper">
+                                <button type="button" class="qty-step" data-step="-1" aria-label="Менше">−</button>
+                                <input class="qty-input" id="energyQty" type="number" inputmode="numeric" min="1" value="1" aria-label="Кількість">
+                                <button type="button" class="qty-step" data-step="1" aria-label="Більше">+</button>
+                            </div>
+                            <div class="qty-chips" id="energyChips"></div>
                         </div>
                         <button class="btn btn-secondary" id="energyBtn">⚡ Використати ×1</button>
                     </div>
                 </div>
 
                 <!-- 🎄 Новорічна драбина (видно лише під час івенту) -->
-                <div class="ny-event" id="nyEvent" style="display:none"></div>
+                <div class="card ny-event" id="nyEvent" style="display:none"></div>
 
                 <div class="actions-grid">
-                    <button class="action-btn" onclick="openCommand('/grow')">🐷 Отримати хряка</button>
-                    <button class="action-btn" onclick="openCommand('/daily')">🎁 Щоденні</button>
-                    <button class="action-btn" onclick="openCommand('/quests')">📋 Квести</button>
-                    <button class="action-btn" onclick="openCommand('/achievements')">🏅 Досягнення</button>
+                    <button class="action-btn" data-cmd="daily">🎁 Щоденні</button>
+                    <button class="action-btn" data-cmd="quests">📋 Квести</button>
+                    <button class="action-btn" data-cmd="achievements">🏅 Досягнення</button>
+                    <button class="action-btn" data-cmd="boss">🐲 Бос</button>
+                    <button class="action-btn wide" id="helpBtn">❓ Допомога</button>
                 </div>
 
-                <div class="section">
+                <div class="card">
                     <h3>📊 Статистика</h3>
                     <div class="stats-list">
-                        <div class="stat-row">
-                            <span>🎯 Рівень</span>
-                            <span id="levelStats">1</span>
-                        </div>
-                        <div class="stat-row">
-                            <span>💰 Монети</span>
-                            <span id="coinsStats">0</span>
-                        </div>
-                        <div class="stat-row">
-                            <span>⭐ Досвід (XP)</span>
-                            <span id="xpStats">0/100</span>
-                        </div>
-                        <div class="stat-row">
-                            <span>⚔️ Дуелі (В/П)</span>
-                            <span id="duelsStats">0/0 (0%)</span>
-                        </div>
-                        <div class="stat-row">
-                            <span>🎰 Казино (В/П)</span>
-                            <span id="casinoStats">0/0 (0%)</span>
-                        </div>
-                        <div class="stat-row">
-                            <span>💕 Трахензебітен</span>
-                            <span id="trachenStats">0</span>
-                        </div>
-                        <div class="stat-row">
-                            <span>🏆 Турніри</span>
-                            <span id="tournamentStats">0</span>
-                        </div>
-                        <div class="stat-row">
-                            <span>🏰 Гільдія</span>
-                            <span id="guildStats">-</span>
-                        </div>
-                        <div class="stat-row">
-                            <span>🐲 Боси</span>
-                            <span id="bossStats">0</span>
-                        </div>
-                        <div class="stat-row">
-                            <span>👶 Діти</span>
-                            <span id="childrenStats">0</span>
-                        </div>
+                        <div class="stat-row"><span>⚔️ Дуелі (В/П)</span><span id="duelsStats">…</span></div>
+                        <div class="stat-row"><span>🎰 Казино (В/П)</span><span id="casinoStats">…</span></div>
+                        <div class="stat-row"><span>💕 Трахензебітен</span><span id="trachenStats">…</span></div>
+                        <div class="stat-row"><span>🏆 Турніри</span><span id="tournamentStats">…</span></div>
+                        <div class="stat-row"><span>🏰 Гільдія</span><span class="nt" id="guildStats">…</span></div>
+                        <div class="stat-row"><span>🐲 Боси</span><span id="bossStats">…</span></div>
+                        <div class="stat-row"><span>👶 Діти</span><span id="childrenStats">…</span></div>
                     </div>
                 </div>
-            </div>
+            </section>
 
-            <!-- Today Tab -->
-            <div class="tab-content" id="today">
-                <div class="section today-block">
-                    <h3>🍽 Годування і бонус</h3>
-                    <div id="todayFeed" class="today-line"></div>
-                    <div id="todayDaily" class="today-line"></div>
-                    <button class="btn btn-primary" id="todayDailyBtn">🎁 Забрати щоденний бонус</button>
-                </div>
-                <div class="section today-block">
-                    <h3>📋 Квести на сьогодні</h3>
-                    <div id="todayQuests"></div>
-                    <button class="btn btn-secondary" id="todayQuestsBtn">📋 Відкрити квести</button>
-                </div>
-                <div class="section today-block">
-                    <h3>🎯 Тижнева мета</h3>
-                    <div id="todayWeek"></div>
-                </div>
-                <div class="section today-block" id="todayBossBlock">
-                    <h3>🐲 Бос</h3>
-                    <div id="todayBoss" class="today-line"></div>
-                    <button class="btn btn-primary" id="todayBossBtn">⚔️ Вдарити боса</button>
-                </div>
-                <div class="section today-block" id="todayTitlesBlock" style="display:none">
-                    <h3>🏅 Титули дня</h3>
-                    <div id="todayTitles" class="today-line"></div>
-                </div>
-            </div>
-
-            <!-- Shop Tab -->
-            <div class="tab-content" id="shop">
+            <!-- Магазин -->
+            <section class="tab-content" id="shop">
                 <h3>🏪 Магазин предметів</h3>
-                <div class="shop-grid" id="shopItems">
-                    <!-- Items will be loaded here -->
-                </div>
-
+                <div class="shop-list" id="shopItems"><div class="skeleton tall"></div><div class="skeleton tall"></div></div>
                 <h3>🎨 Магазин скінів</h3>
-                <div class="skins-grid" id="shopSkins">
-                    <!-- Skins will be loaded here -->
-                </div>
-            </div>
+                <div class="skins-grid" id="shopSkins"><div class="skeleton tall"></div><div class="skeleton tall"></div></div>
+            </section>
 
-            <!-- Inventory Tab -->
-            <div class="tab-content" id="inventory">
+            <!-- Інвентар -->
+            <section class="tab-content" id="inventory">
                 <h3>🎒 Інвентар предметів</h3>
-                <div class="inventory-list" id="inventoryItems">
-                    <!-- Items will be loaded here -->
-                </div>
-
+                <div class="list" id="inventoryItems"><div class="skeleton tall"></div></div>
                 <h3>🎨 Мої скіни</h3>
-                <div class="skins-list" id="mySkins">
-                    <!-- Skins will be loaded here -->
-                </div>
-            </div>
+                <div class="list" id="mySkins"><div class="skeleton tall"></div></div>
+            </section>
 
-            <!-- Leaderboard Tab -->
-            <div class="tab-content" id="leaderboard">
+            <!-- Топ -->
+            <section class="tab-content" id="leaderboard">
                 <h3>🏆 Топ хряків чату</h3>
-                <div class="leaderboard-list" id="chatTop">
-                    <!-- Leaders will be loaded here -->
-                </div>
+                <div class="list" id="chatTop"><div class="skeleton tall"></div></div>
                 <h3>🌍 Світовий топ</h3>
-                <div class="leaderboard-list" id="globalTop"></div>
-            </div>
+                <div class="list" id="globalTop"><div class="skeleton tall"></div></div>
+            </section>
 
-            <!-- ⭐ Donate Tab -->
-            <div class="tab-content" id="stars">
+            <!-- ⭐ Донат -->
+            <section class="tab-content" id="stars">
                 <div class="stars-hero">
-                    <div class="stars-hero-icon">⭐</div>
-                    <div class="stars-hero-text">
-                        <div class="stars-hero-title">Донат за зірки Telegram</div>
-                        <div class="stars-hero-sub">Монети, предмети, скіни лише за зірки та значки біля імені. За будь-яку покупку дається значок 💖.</div>
-                    </div>
-                    <div class="stars-total"><span id="starsTotal">0</span> ⭐<small>ти підтримав</small></div>
+                    <div class="stars-hero-title">⭐ Донат за зірки Telegram</div>
+                    <div class="stars-hero-sub">Монети, предмети, скіни лише за зірки та значки біля імені. За будь-яку покупку дається значок 💖.</div>
+                    <div class="stars-total"><span id="starsTotal">0</span> ⭐ <small>ти підтримав</small></div>
                 </div>
-
-                <div class="section">
-                    <h3>🏅 Мої значки</h3>
-                    <div class="badge-row" id="starsBadges"></div>
-                    <div class="hint-line">Торкнись значка, щоб показувати його біля імені.</div>
-                </div>
-
                 <div class="chips" id="starsCats"></div>
-                <div class="stars-grid" id="starsItems">
-                    <div class="skeleton-card"></div><div class="skeleton-card"></div>
-                </div>
-
-                <div class="section stars-tip" id="starsTip">
+                <div class="stars-grid" id="starsItems"><div class="skeleton tall"></div><div class="skeleton tall"></div></div>
+                <div class="card" id="starsTip" style="display:none">
                     <h3>💖 Своя сума</h3>
                     <div class="tip-row">
                         <input class="qty-input" id="tipAmount" type="number" inputmode="numeric" min="1" value="50" aria-label="Кількість зірок">
                         <button class="btn btn-stars" id="tipBtn">⭐ Підтримати</button>
                     </div>
                 </div>
-
-                <div class="section">
-                    <h3>🧾 Мої покупки</h3>
-                    <div id="starsHistory" class="stars-history"></div>
-                    <div class="hint-line">Товари приходять у вибраний чат. Проблема з оплатою: /paysupport у боті.</div>
+                <div class="card">
+                    <h3>🏅 Мої значки</h3>
+                    <div class="badge-row" id="starsBadges"></div>
+                    <p class="small">Торкнись значка, щоб показувати його біля імені.</p>
                 </div>
-            </div>
+                <div class="card">
+                    <h3>🧾 Мої покупки</h3>
+                    <div id="starsHistory"></div>
+                    <p class="small">Товари приходять у вибраний чат. Проблема з оплатою: /paysupport у боті.</p>
+                </div>
+            </section>
         </main>
 
-        <!-- Bottom Navigation -->
-        <nav class="bottom-nav">
-            <button class="nav-btn" onclick="openMenu()">📋 Меню</button>
-            <button class="nav-btn" onclick="openHelp()">❓ Допомога</button>
-            <button class="nav-btn" onclick="openBoss()">🐲 Бос</button>
+        <!-- Усі вкладки завжди на екрані, під великим пальцем -->
+        <nav class="tabs">
+            <button class="tab-btn" data-tab="today"><i>📅</i><span>Сьогодні</span></button>
+            <button class="tab-btn active" data-tab="profile"><i>🐷</i><span>Профіль</span></button>
+            <button class="tab-btn" data-tab="shop"><i>🏪</i><span>Магазин</span></button>
+            <button class="tab-btn" data-tab="inventory"><i>🎒</i><span>Інвентар</span></button>
+            <button class="tab-btn" data-tab="leaderboard"><i>🏆</i><span>Топ</span></button>
+            <button class="tab-btn" data-tab="stars"><i>⭐</i><span>Донат</span></button>
         </nav>
     </div>
 
-    <!-- Toasts -->
+    <div class="sheet" id="resultSheet" style="display:none" role="dialog" aria-modal="true" aria-labelledby="resultSheetTitle">
+        <div class="sheet-box">
+            <div class="sheet-title nt" id="resultSheetTitle"></div>
+            <div class="sheet-text nt" id="resultSheetText"></div>
+            <button class="btn btn-primary" id="resultSheetClose">Закрити</button>
+        </div>
+    </div>
     <div class="toasts" id="toasts" aria-live="polite"></div>
 
-    <!-- Loading Overlay -->
-    <div class="loading" id="loading">
-        <div class="spinner"></div>
-    </div>
-
-    <script src="/webapp/i18n.js"></script>
-    <script src="/webapp/app.js?v=stars1"></script>
+    <script src="/webapp/i18n.js?v=AUTO"></script>
+    <script src="/webapp/app.js?v=AUTO"></script>
 </body>
 </html>
