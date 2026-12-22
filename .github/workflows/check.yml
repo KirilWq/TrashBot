@@ -54,3 +54,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
         run: timeout 120 python tests/update_posts_test.py .
+      - name: New Year's night
+        env:
+          DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
+          BOT_TOKEN: '123456:FAKE'
+          PORT: '18082'
+          NY_CARD_DIR: /tmp
+        run: timeout 300 python tests/newyear_test.py .

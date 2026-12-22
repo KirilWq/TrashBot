@@ -291,6 +291,7 @@ import referrals
 import upgrades
 import update_posts
 import onboarding
+import newyear_night
 from db import get_weight_history, get_pig_rank
 import db as _db
 
@@ -4061,6 +4062,7 @@ HELP_SECTIONS = [
     ]),
     ('events', "🎄 Івенти", [
         ('events', "Сезонні івенти"), ('advent', "Адвент-календар (14.12–14.01)"), ('snowball', "Кинути сніжку (до 14 січня)"),
+        ('newyear', "Новорічна ніч: таз олів'є і тости"),
         ('eventjoin', "Приєднатися до івенту"),
         ('eventprogress', "Мій прогрес в івентах"), ('eventsclaim', "Забрати нагороду за івент"),
     ]),
@@ -4108,6 +4110,7 @@ HELP_SECTIONS = [
         ('addphrase', "Додати свою фразу (схвалює адмін)"),
     ]),
     ('chat', "📊 Чат і адміни", [
+        ('recap', "Підсумки чату картинкою"),
         ('top', "Рейтинг чату"), ('stats', "Статистика чату"),
         ('leaderboard', "Топ за тиждень"), ('activity', "Активність чату"),
         ('members', "Учасники чату"), ('id', "Дізнатися ID"),
@@ -12398,7 +12401,7 @@ def boss_attack_callback(call):
             pass
 
 
-SMOKE_BUTTONS = ['startgrow', 'nb:feed', 'nb:guide', 'nb:lang', 'langmenu', 'setlang_uk', 'helpsec_main', 'en:111:1', 'en:111:5', 'enall:111', 'enno:111', 'buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive']
+SMOKE_BUTTONS = ['startgrow', 'nb:feed', 'nb:guide', 'nb:lang', 'langmenu', 'setlang_uk', 'helpsec_main', 'en:111:1', 'en:111:5', 'enall:111', 'enno:111', 'buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive'] + newyear_night.SMOKE_BUTTONS
 
 
 # ============================================
@@ -13376,6 +13379,7 @@ referrals.init_table()
 onboarding.init_table()
 upgrades.init_table()
 load_from_db(hryaky_data, stats_data, warns_data, spam_data, manual_users)
+newyear_night.setup(bot)  # 🎆 /newyear, /recap і новорічні кнопки
 
 # Встановлюємо кнопку меню для всіх нових чатів
 try:
@@ -15470,6 +15474,7 @@ def run_bot_with_retry():
     pigs.start(bot, _pig_translate)
     # 📣 Пост про свіже оновлення в усі групи (раз на оновлення, див. update_posts.py)
     update_posts.start(bot)
+    newyear_night.start(bot)  # 🎆 пости новорічної ночі рівно за часом
     Thread(target=visuals.warmup, daemon=True).start()  # 🖼 прогрів картинок + час малювання в лог
 
     # 🔔 Нагадування про годування хряка
