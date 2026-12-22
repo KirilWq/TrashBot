@@ -58,8 +58,9 @@ class Cap(logging.Handler):
 logging.getLogger().addHandler(Cap())
 
 import bot as B
-import onboarding, db, i18n
+import onboarding, db, i18n, update_posts
 B.bot.threaded = False
+update_posts.init_tables()  # у боті її створює фоновий потік після старту
 errors.clear()
 
 ok = True
