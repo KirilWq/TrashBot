@@ -106,6 +106,11 @@ def sent(cid, since, *methods):
     return [c for c in CALLS[since:] if c[0] in (methods or ('sendMessage', 'sendPhoto')) and int(c[1].get('chat_id', 0)) == cid]
 
 
+def buttons(c):
+    """Підписи кнопок (Telegram отримує їх як JSON з \\u-кодами)."""
+    return ' '.join(b['text'] for row in json.loads(c[1].get('reply_markup') or '{}').get('inline_keyboard', []) for b in row)
+
+
 def body(c):
     return str(c[1].get('text') or c[1].get('caption') or '')
 
@@ -226,7 +231,7 @@ for lang in ('uk', 'en', 'ru'):
 i0 = len(CALLS)
 tick_at(T0 - N.TABLE_BEFORE)
 got = sent(A, i0)
-check(len(got) == 1 and 'Кришити' in str(got[0][1].get('reply_markup')), '21:00: таз із кнопкою')
+check(len(got) == 1 and 'Кришити' in buttons(got[0]), '21:00: таз із кнопкою')
 check(not sent(Q, i0) and not sent(P, i0), 'таза нема там, де пости вимкнено або нема хряків')
 restart(); tick_at(T0 - N.TABLE_BEFORE + 60)
 check(len(sent(A, i0)) == 1, 'таз не дублюється після перезапуску')
@@ -257,7 +262,7 @@ st = N.table_state(A, YEAR)
 check(st['total'] == 12 and st['players'][0][1] == '@ny_user_7103', f"у тазі {st['total']} з {st['goal']}, перший кухар 7103")
 i0 = len(CALLS)
 cmd('/newyear', Q, 7101)
-check('Кришити' in str(sent(Q, i0)[-1][1].get('reply_markup')), 'у чаті без постів таз відкриває /newyear')
+check('Кришити' in buttons(sent(Q, i0)[-1]), 'у чаті без постів таз відкриває /newyear')
 press('nyn:cut', Q, 7101)
 check(all(energy(u, A) == base_e[u] for u in base_e), 'до опівночі нагород нема')
 
@@ -271,7 +276,7 @@ texts = [body(c) for c in a_calls]
 check(texts[0].startswith('🕛 До') and texts[1:6] == ['🕛 7', '🕛 5', '🕛 3', '🕛 2', '🕛 1'], f'відлік: {texts[:6]}')
 final = a_calls[-1]
 check('Уже 2027' in body(final) and 0 <= final[2] - T0 < 1, f'привітання рівно опівночі ({final[2] - T0:+.2f} с)')
-check('вистачило на весь чат' in body(final) and 'Цокнутись' in str(final[1].get('reply_markup')), 'у привітанні результат таза і кнопка')
+check('вистачило на весь чат' in body(final) and 'Цокнутись' in buttons(final), 'у привітанні результат таза і кнопка')
 check(not sent(Q, i0, 'sendMessage', 'editMessageText', 'sendAnimation'), 'чат із вимкненими постами опівночі мовчить')
 check('Уже 2027' in body(sent(P, i0, 'sendMessage', 'editMessageText')[-1]), 'чат без хряків теж привітали')
 check(all(energy(u, A) == base_e[u] + 2 for u in base_e), 'усім, хто кришив, по 2 енергетики')

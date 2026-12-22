@@ -403,7 +403,7 @@ def render_recap(data, lang='uk'):
     c = V.Canvas(W, H, V._ny_background(W, H))
     white, muted, gold = (255, 255, 255), (178, 196, 235), (255, 206, 100)
 
-    V._draw_pig(c, 1070, 122, 70, dict(hat='santa'))
+    V._draw_pig(c, 1066, 128, 60, dict(hat='santa'))
     c.text(56, 84, t("Підсумки чату"), 'ExtraBold', 54, white, max_w=880)
     sub = ' · '.join(x for x in (data['title'], f"{t('рахую з')} {data['since']}" if data['since'] else '') if x)
     c.text(58, 142, sub, 'Medium', 24, muted, max_w=880)
@@ -579,12 +579,12 @@ def tick():
         once('midnight', lambda: post_midnight(year, msgs))
     elif midnight <= now < midnight + MIDNIGHT_POST_UNTIL:
         once('midnight', lambda: post_midnight(year))
+    now = clock()   # відлік до півночі міг перейти в новий рік
     d = _kyiv(now)
     if d.month == 1 and d.day <= 14:   # чати без постів і ті, де бот проспав північ
         if (d.year, 'settle') not in _done:
             settle_pending(d.year)
             _done.add((d.year, 'settle'))
-    now = clock()
     marks = [m - now for m in (midnight - RECAP_BEFORE, midnight - TABLE_BEFORE, midnight - COUNTDOWN, midnight) if m > now]
     return max(0.2, min([600] + marks))
 
