@@ -762,7 +762,9 @@ async function loadTop(boxId, path, emptyText) {
 function runCommand(command, button) {
     return act('cmd', button, async () => {
         const res = await api('/execute', { command });
-        if (res.success) {
+        if (res.success && command === 'grow') {
+            toast('🎉 Хряк твій! Тепер нагодуй його.', 'success');   // відповідь /grow говорить про кнопки чату
+        } else if (res.success) {
             const text = plain(res.message || '');
             const [first, ...rest] = text.split('\n');
             const body = rest.join('\n').trim();
