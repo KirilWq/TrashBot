@@ -1944,8 +1944,8 @@ def top_hryaky(message):
             else:
                 emoji = f"{i+1}."
 
-            # Екрануємо спеціальні символи в імені
-            name = hryak['name'][:20].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
+            # Текст іде без розмітки, тож ім'я показуємо як є
+            name = no_translate(hryak['name'][:20])
             badge = stars_shop.badge_icon(hryak.get('user_id'))
             text += f"{emoji} {name}{' ' + badge if badge else ''} - {hryak['weight']} кг\n"
 
@@ -1999,7 +1999,7 @@ def global_top_hryaky(message):
             else:
                 emoji = f"{i+1}."
 
-            name = hryak['name'][:20]
+            name = no_translate(escape_md_legacy(hryak['name'][:20]))
             chat_info = f"(чат {hryak.get('chat_id', '???')})"
             text += f"{emoji} {name} - {hryak['weight']} кг {chat_info}\n"
 
@@ -4807,7 +4807,7 @@ def top(message):
     text = f"🏆 **ТОП: {category}**\n\n"
     emojis = ["🥇", "🥈", "🥉"]
     for i, user in enumerate(top3):
-        text += f"{emojis[i]} {user}\n"
+        text += f"{emojis[i]} {no_translate(escape_md_legacy(user))}\n"
     
     bot.reply_to(message, text, parse_mode="Markdown")
     try:
@@ -5490,15 +5490,15 @@ def shop_cmd(message):
         
         text = "🏪 **МАГАЗИН**\n\n"
         for item in items:
-            text += f"`{item['item_id']}` - {item['name']}\n"
-            text += f"  {item_info.item_effect_line(item)}\n"
+            text += f"`{item['item_id']}` - {escape_md_legacy(item['name'])}\n"
+            text += f"  {escape_md_legacy(item_info.item_effect_line(item))}\n"
             text += f"  _Ціна: {item['price']} {item['price_currency']}_\n\n"
 
         text += "**Команди:**\n"
-        text += "/buy <item_id>: купити предмет\n"
+        text += "/buy <item\\_id>: купити предмет\n"
         text += f"/buy <item\\_id> <кількість>: купити пачкою (до {_db.SHOP_MAX_QUANTITY} шт.)\n"
         text += "/inventory: твій інвентар\n"
-        text += "/use <item_id>: використати предмет\n"
+        text += "/use <item\\_id>: використати предмет\n"
         text += "/use energy 10: 10 енергетиків одразу, кожен годує хряка\n"
         text += "/iteminfo: що дає кожен скін і предмет\n\n"
         text += "**Приклад:** `/buy vitamins 10`\n"
@@ -5718,11 +5718,11 @@ def inventory_cmd(message):
             text += "\n"
 
         text += "\\*Команди:\\*\n"
-        text += "/use \\<item_id\\>: використати предмет\n"
+        text += "/use \\<item\\_id\\>: використати предмет\n"
         text += "/use energy 10: 10 енергетиків одразу, кожен годує хряка\n"
         text += "/equipskin \\<назва\\>: одягнути скін\n"
         text += "/iteminfo: що дає кожен скін і предмет\n"
-        text += "/item_trade \\<предмет\\> \\<кількість\\>: трейд предметом\n\n"
+        text += "/item\\_trade \\<предмет\\> \\<кількість\\>: трейд предметом\n\n"
         text += "Приклад: `/equipskin classic`"
 
         bot.reply_to(message, text, parse_mode="MarkdownV2")
@@ -6739,8 +6739,8 @@ def stats_cmd(message):
         username = stat.get('username', 'Unknown')
         if not username.startswith('@'):
             username = f"@{username}" if username else "Анонім"
-        
-        text += f"{emoji} {username} - {stat['count']} повід.\n"
+        shown = no_translate(escape_md_legacy(username)) if username != "Анонім" else username
+        text += f"{emoji} {shown} - {stat['count']} повід.\n"
     
     bot.reply_to(message, text, parse_mode="Markdown")
 
@@ -6777,8 +6777,8 @@ def leaderboard_cmd(message):
         username = stat.get('username', 'Unknown')
         if not username.startswith('@'):
             username = f"@{username}" if username else "Анонім"
-        
-        text += f"{emoji} {username} - {stat['count']} повід.\n"
+        shown = no_translate(escape_md_legacy(username)) if username != "Анонім" else username
+        text += f"{emoji} {shown} - {stat['count']} повід.\n"
     
     bot.reply_to(message, text, parse_mode="Markdown")
 
@@ -6819,7 +6819,8 @@ def activity_cmd(message):
             username = stat.get('username', 'Unknown')
             if not username.startswith('@'):
                 username = f"@{username}" if username else "Анонім"
-            text += f"• {username}\n"
+            shown = no_translate(escape_md_legacy(username)) if username != "Анонім" else username
+            text += f"• {shown}\n"
     
     bot.reply_to(message, text, parse_mode="Markdown")
 
