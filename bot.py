@@ -290,6 +290,7 @@ import visuals
 import referrals
 import upgrades
 import update_posts
+import onboarding
 from db import get_weight_history, get_pig_rank
 import db as _db
 
@@ -366,6 +367,7 @@ def add_xp(user_id, chat_id, amount, apply_skin_bonus=True):
 from i18n import no_translate
 import item_info
 i18n.install(bot)
+onboarding.install(bot)
 
 # Дозволити відповідати без повідомлення (уникає помилок 400)
 bot.enable_save_next_step_handlers()
@@ -1199,6 +1201,10 @@ def feed_hryak(user_id, chat_id):
     if user_id == 1044325356:  # terchizz user ID
         change = random.randint(max(-5, low), high + 5)
 
+    # 🐣 Найперше годування хряка завжди в плюс
+    if feed_count == 1 and change < 5:
+        change = random.randint(5, high)
+
     res = _db.add_hryak_weight(key, change)
     if res:
         old_weight, new_weight = res
@@ -1370,7 +1376,7 @@ def feed_full(user_id, chat_id):
     extra = after_feed(user_id, chat_id, result)
     if extra:
         text += "\n\n" + "\n\n".join(extra)
-    if result.get('feed_count') in (1, 10):
+    if result.get('feed_count') in (2, 10):  # після першого йдуть підказки новачку (onboarding.py)
         try:
             if referrals.stats(user_id)[0] == 0:
                 text += "\n\n🎁 Запроси друга: коли він погодує свого хряка в 3 різні дні, ви обидва отримаєте вітаміни й монети. /invite"
@@ -1695,17 +1701,14 @@ def grow_reply(user, chat_id):
                 f"Вага: {hryak['weight']} кг\n"
                 f"Максимальна вага: {hryak['max_weight']} кг\n"
                 f"Нагодовано разів: {hryak['feed_count']}\n\nГодуй командою /feed.")
-        return text, None
+        can_feed = time.time() - (hryak['last_feed'] or 0) >= feed_cd_of(hryak)
+        return text, onboarding.grow_markup(chat_id, can_feed)
     hryak = create_hryak(user_id, chat_id, username)
     text = ("🎉 <b>Ти отримав хряка!</b>\n\n"
             f"🐷 {_html_escape(hryak['name'])}\n"
             f"⚖️ Вага: {hryak['weight']} кг\n\n"
-            "<b>Що далі:</b>\n"
-            "1. Нагодуй його просто зараз: /feed\n"
-            "2. Повертайся через 12 годин, бот може нагадати.\n"
-            "3. Дай хряку ім'я: /name\n"
-            "4. Подивись, хто найважчий у чаті: /hryaketop")
-    return text, None
+            + onboarding.new_pig_lines(chat_id))
+    return text, onboarding.grow_markup(chat_id)
 
 
 @bot.message_handler(commands=['grow'])
@@ -1713,12 +1716,32 @@ def grow_hryak(message):
     """Отримати хряка для вирощування"""
     logger.info(f"🐷 /grow: chat_id={message.chat.id}, user_id={message.from_user.id}")
     try:
+        onboarding.adopt_group_lang(message.from_user, message.chat.id)
         text, markup = grow_reply(message.from_user, message.chat.id)
         bot.reply_to(message, text, parse_mode="HTML", reply_markup=markup)
         logger.info(f"✅ /grow успішно для {message.from_user.id}")
     except Exception as e:
         logger.error(f"❌ Помилка /grow: {e}", exc_info=True)
         bot.reply_to(message, "❌ Не вдалося отримати хряка, спробуй ще раз пізніше.")
+
+
+def feed_reply(user_id, chat_id):
+    """Одне годування для /feed і кнопки «Нагодувати». Повертає (текст, parse_mode, кнопки, вдалося)."""
+    text, error, _result, _extra = feed_full(user_id, chat_id)
+    if error and not error.startswith("Ще рано!"):
+        return f"❌ {error}", None, None, False
+    have = energy_count(user_id, chat_id)
+    if error:
+        # Не помилка, а звичайний кулдаун: пропонуємо нагадати або використати енергетики
+        text = f"⏳ {error}"
+        if have > 0:
+            return f"{text}\n\n{energy_prompt(have)}", None, energy_markup(user_id, have, remind=True), False
+        return text + onboarding.wait_tip(user_id), None, feed_reminders.markup(), False
+    tip, markup = onboarding.after_feed(user_id, chat_id, bot_username())
+    if have > 0:
+        text += "\n\n" + energy_prompt(have)
+        markup = energy_markup(user_id, have, remind=markup is not None)
+    return text + tip, "Markdown", markup, True
 
 
 @bot.message_handler(commands=['feed'])
@@ -1740,27 +1763,10 @@ def feed_hryak_cmd(message):
             bot.reply_to(message, text, parse_mode="Markdown", reply_markup=kb)
             return
 
-        text, error, result, _extra = feed_full(user_id, chat_id)
-
-        if error:
-            if error.startswith("Ще рано!"):
-                # Не помилка, а звичайний кулдаун: пропонуємо нагадати або використати енергетики
-                have = energy_count(user_id, chat_id)
-                if have > 0:
-                    bot.reply_to(message, f"⏳ {error}\n\n{energy_prompt(have)}",
-                                 reply_markup=energy_markup(user_id, have, remind=True))
-                else:
-                    bot.reply_to(message, f"⏳ {error}", reply_markup=feed_reminders.markup())
-            else:
-                bot.reply_to(message, f"❌ {error}")
+        text, mode, markup, ok = feed_reply(user_id, chat_id)
+        bot.reply_to(message, text, parse_mode=mode, reply_markup=markup)
+        if not ok:
             return
-
-        have = energy_count(user_id, chat_id)
-        if have > 0:
-            bot.reply_to(message, text + "\n\n" + energy_prompt(have), parse_mode="Markdown",
-                         reply_markup=energy_markup(user_id, have))
-        else:
-            bot.reply_to(message, text, parse_mode="Markdown")
         logger.info(f"✅ /feed успішно для {user_id}")
     except Exception as e:
         logger.error(f"❌ Помилка /feed: {e}", exc_info=True)
@@ -3123,6 +3129,7 @@ def set_language_callback(call):
     i18n.set_lang(call.from_user.id, lang, call.from_user.username)
     bot.answer_callback_query(call.id, "✅ Мову змінено!")
     markup = i18n.language_keyboard(lang)
+    onboarding.add_grow_button(markup, call.from_user.id)
     markup.add(types.InlineKeyboardButton("\U0001f4cb Меню", callback_data="submenu_back"))
     bot.edit_message_text("✅ **Мову змінено!**\n\nТепер я відповідатиму тобі українською.",
                           call.message.chat.id, call.message.message_id,
@@ -3767,17 +3774,14 @@ def _auto_language(user):
         logger.warning(f"⚠️ Не вдалося підібрати мову: {e}")
 
 
-def _start_markup(private):
+def _start_markup():
+    """Кнопки /start у приваті для того, хто вже грає."""
     markup = types.InlineKeyboardMarkup(row_width=2)
-    if private:
-        markup.add(types.InlineKeyboardButton("➕ Додати в групу", url=f"https://t.me/{bot_username()}?startgroup=true"))
-        markup.add(types.InlineKeyboardButton("🐷 Отримати хряка", callback_data="startgrow"),
-                   types.InlineKeyboardButton("🎮 Відкрити Web App", web_app=types.WebAppInfo(_webapp_url())))
-        markup.add(types.InlineKeyboardButton("📜 Усі команди", callback_data="helpsec_main"),
-                   types.InlineKeyboardButton("🎁 Запросити друга", callback_data="invitelink"))
-    else:
-        markup.add(types.InlineKeyboardButton("🐷 Отримати хряка", callback_data="startgrow"),
-                   types.InlineKeyboardButton("📜 Усі команди", callback_data="helpsec_main"))
+    markup.add(types.InlineKeyboardButton("➕ Додати в групу", url=f"https://t.me/{bot_username()}?startgroup=true"))
+    markup.add(types.InlineKeyboardButton("🐷 Отримати хряка", callback_data="startgrow"),
+               types.InlineKeyboardButton("🎮 Відкрити Web App", web_app=types.WebAppInfo(_webapp_url())))
+    markup.add(types.InlineKeyboardButton("📜 Усі команди", callback_data="helpsec_main"),
+               types.InlineKeyboardButton("🎁 Запросити друга", callback_data="invitelink"))
     markup.add(types.InlineKeyboardButton(no_translate(i18n.LANG_BUTTON_TEXT), callback_data="langmenu"))
     return markup
 
@@ -3800,38 +3804,35 @@ def start(message):
     if private and arg == 'webapp':
         return webapp_cmd(message)
 
-    ref_note = ''
-    if private:
-        _auto_language(message.from_user)
-        if arg.startswith('ref_') and arg[4:].isdigit():
-            code = referrals.register(message.from_user.id, int(arg[4:]))
-            logger.info(f"🎁 Запрошення {arg} для {message.from_user.id}: {code}")
-            if code in _REF_REPLIES:
-                ref_note = "\n\n" + _REF_REPLIES[code]
+    if not private:
+        # «/start@бот true» приходить від кнопки «Додати в групу» разом з подією про додавання
+        if arg:
+            onboarding.greet_group(bot, message.chat, message.from_user)
+        else:
+            bot.reply_to(message, onboarding.GROUP_TEXT, parse_mode="HTML", reply_markup=onboarding.welcome_markup())
+        return
 
-    if private:
+    ref_note = ''
+    _auto_language(message.from_user)
+    if arg.startswith('ref_') and arg[4:].isdigit():
+        code = referrals.register(message.from_user.id, int(arg[4:]))
+        logger.info(f"🎁 Запрошення {arg} для {message.from_user.id}: {code}")
+        if code in _REF_REPLIES:
+            ref_note = "\n\n" + _REF_REPLIES[code]
+
+    if referrals.has_any_pig(message.from_user.id) is False:
+        text, markup = onboarding.PRIVATE_TEXT, onboarding.welcome_markup(bot_username())
+    else:
         text = ("🐷 <b>Привіт! Я TrashBot.</b>\n\n"
                 "У кожному чаті кожен вирощує свого хряка: годуй його раз на 12 годин, "
                 "змагайся з друзями в дуелях і в топі, грай у казино, вступай у гільдії.\n\n"
                 "Найцікавіше в групі: додай мене туди й напиши /grow.")
-    else:
-        text = ("🐷 <b>Я TrashBot.</b>\n\n"
-                "Кожен тут може завести свого хряка й годувати його раз на 12 годин. "
-                "Натисни кнопку нижче або напиши /grow.")
-    bot.reply_to(message, text + ref_note, parse_mode="HTML", reply_markup=_start_markup(private))
+        markup = _start_markup()
+    bot.reply_to(message, text + ref_note, parse_mode="HTML", reply_markup=markup)
 
 
-@bot.callback_query_handler(func=lambda call: call.data == 'startgrow')
-def start_grow_callback(call):
-    """Кнопка «Отримати хряка» з /start: хряк для того, хто натиснув, у цьому чаті."""
-    try:
-        text, markup = grow_reply(call.from_user, call.message.chat.id)
-        bot.answer_callback_query(call.id)
-        mention = f'<a href="tg://user?id={call.from_user.id}">{_html_escape(call.from_user.first_name or "")}</a>'
-        bot.send_message(call.message.chat.id, f"{mention}\n\n{text}", parse_mode="HTML", reply_markup=markup)
-    except Exception as e:
-        logger.error(f"❌ Кнопка startgrow: {e}", exc_info=True)
-        bot.answer_callback_query(call.id, "❌ Не вдалося, спробуй /grow", show_alert=True)
+# 🐣 Кнопки новачка: «Отримати хряка», «Нагодувати», «З чого почати», мова
+onboarding.register(bot, get_hryak, grow_reply, feed_reply, bot_username)
 
 
 def _invite_text(user_id):
@@ -4136,6 +4137,7 @@ def _help_main():
     text = ("📜 <b>Допомога TrashBot</b>\n\n"
             "Обери розділ, і я покажу його команди з поясненнями.")
     markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(types.InlineKeyboardButton(onboarding.BTN_GUIDE, callback_data=onboarding.GUIDE))
     markup.add(*[types.InlineKeyboardButton(title, callback_data=f"helpsec_{key}")
                  for key, title, _ in HELP_SECTIONS])
     markup.add(types.InlineKeyboardButton("📋 Відкрити всі команди", url=_help_commands_url()))
@@ -5367,24 +5369,10 @@ def on_chat_member_update(message):
         except Exception as e:
             print(f"❌ Помилка завантаження учасників: {e}")
 
-        # Привітальне повідомлення
-        welcome_text = """🐷 **TRASH BOT** тепер у цьому чаті!
-
-Тут кожен може виростити свого хряка і змагатися з чатом.
-
-**З чого почати:**
-/grow: отримати хряка
-/feed: нагодувати (раз на 12 год)
-/quests: 3 квести на сьогодні, нагорода приходить сама
-/daily: щоденний бонус
-/boss: бити боса разом з іншими чатами
-/duel: дуель хряків
-
-🎄 Новорічний івент: /events і /advent
-
-Усі команди: /help"""
-
-        bot.send_message(chat_id, welcome_text, parse_mode="Markdown")
+        # Привітання: лише коли бота справді додали в групу, один раз
+        if onboarding.was_added(message):
+            _auto_language(message.from_user)
+            onboarding.greet_group(bot, message.chat, message.from_user)
 
 
 logger.info("=" * 50)
@@ -12410,7 +12398,7 @@ def boss_attack_callback(call):
             pass
 
 
-SMOKE_BUTTONS = ['en:111:1', 'en:111:5', 'enall:111', 'enno:111', 'buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive']
+SMOKE_BUTTONS = ['startgrow', 'nb:feed', 'nb:guide', 'nb:lang', 'langmenu', 'setlang_uk', 'helpsec_main', 'en:111:1', 'en:111:5', 'enall:111', 'enno:111', 'buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive']
 
 
 # ============================================
@@ -13385,6 +13373,7 @@ ensure_big_update_tables()
 _db.ensure_update2_tables()
 _db.ensure_update3_tables()
 referrals.init_table()
+onboarding.init_table()
 upgrades.init_table()
 load_from_db(hryaky_data, stats_data, warns_data, spam_data, manual_users)
 
@@ -13506,6 +13495,7 @@ try:
         types.BotCommand("warn", "Попередження (адміни)"),
         types.BotCommand("provin", "Дати провину (адміни)"),
     ]
+    _base_commands = onboarding.order_commands(_base_commands)
     bot.set_my_commands(_base_commands)
     logger.info("✅ Команди встановлено")
     # Ті самі команди з описами англійською та російською

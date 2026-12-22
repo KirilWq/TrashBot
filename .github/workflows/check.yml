@@ -38,6 +38,12 @@ jobs:
           BOT_TOKEN: '123456:FAKE'
           PORT: '18080'
         run: timeout 600 python tests/smoke_test.py .
+      - name: Newcomer path
+        env:
+          DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
+          BOT_TOKEN: '123456:FAKE'
+          PORT: '18082'
+        run: timeout 300 python tests/newcomer_test.py .
       - name: Stars donations
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
