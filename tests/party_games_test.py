@@ -119,6 +119,7 @@ check(said(9100, 'групу'), '/bomb у приваті кличе в груп�
 gid = gather('bomb', C, USERS[:4])
 g = pg.load(C)
 check(len(g['st']['players']) == 4 and g['phase'] == 'join', 'четверо записались')
+check(50 < g['next_at'] - time.time() <= 60, '/bomb збирає гравців 60 секунд')
 check(press(f'pg_j_{gid}', C, USERS[1]) == 'Ти вже в грі.', 'двічі не записатись')
 check('той, хто зібрав' in press(f'pg_s_{gid}', C, USERS[2]), 'почати раніше може лише той, хто зібрав')
 cmd('rat', C, USERS[2])
@@ -170,6 +171,7 @@ def rat_round(chat, users, lang='uk'):
     LANG = lang
     db._q('DELETE FROM cooldowns WHERE chat_id = %s', (chat,))
     gid = gather('rat', chat, users)
+    check(290 < pg.load(chat)['next_at'] - time.time() <= 300, '/rat збирає гравців 5 хвилин')
     press(f'pg_s_{gid}', chat, users[0])
     check(wait(lambda: pg.load(chat)['phase'] == 'talk'), f'/rat почався ({lang})')
     g = pg.load(chat)

@@ -32,7 +32,6 @@ from party_words import THEMES
 
 logger = logging.getLogger(__name__)
 
-JOIN_SECONDS = 60
 COOLDOWN = 600           # пауза між іграми одного виду в чаті
 RETRY_AFTER = 120        # якщо гравців не набралось, можна спробувати раніше
 PAID_PER_DAY = 3         # скільки перемог на добу оплачується монетами
@@ -54,10 +53,10 @@ RAT_OPTIONS = 6
 RAT_COINS = 30           # щуру за перемогу
 HOG_COINS = 15           # кожному, хто голосував проти щура і мав рацію
 
-GAMES = {
-    'bomb': {'min': 2, 'max': 8, 'title': "💩 Гнойова бомба",
+GAMES = {   # join: скільки секунд збираємо гравців, gather: те саме словами
+    'bomb': {'min': 2, 'max': 8, 'join': 60, 'gather': "Збираємось 60 секунд.", 'title': "💩 Гнойова бомба",
              'need': "Треба від 2 до 8 гравців.", 'few': "Не набралось людей: треба хоча б 2."},
-    'rat': {'min': 3, 'max': 10, 'title': "🐀 Щур у хліві",
+    'rat': {'min': 3, 'max': 10, 'join': 300, 'gather': "Збираємось 5 хвилин.", 'title': "🐀 Щур у хліві",
             'need': "Треба від 3 до 10 гравців.", 'few': "Не набралось людей: треба хоча б 3."},
 }
 
@@ -235,7 +234,7 @@ def _view_join(g):
                  f"Щуру за втечу від {RAT_COINS} монет, хряку за правильний голос від {HOG_COINS}.")
     rules += f" Що вищий твій рівень, то більше: +{LEVEL_PERCENT}% за кожен, але не більше ніж утричі."
     text = (f"{game['title']}\n\n{rules}\n\n"
-            f"Збираємось {JOIN_SECONDS} секунд. {game['need']}\n"
+            f"{game['gather']} {game['need']}\n"
             f"Уже тут: {_names(g, _ids(g))}")
     return text, _kb([[("🐽 Я граю", f"pg_j_{gid}"), ("▶️ Почати", f"pg_s_{gid}")]])
 
@@ -655,7 +654,7 @@ def start_game(kind, message):
     st = {'lang': i18n.current_lang(), 'host': user.id, 'players': [[user.id, _user_name(user)]],
           'topic': message.message_thread_id if getattr(message, 'is_topic_message', None) else None,
           'msg': None, 'sending': time.time()}
-    gid = _open(chat_id, kind, st, time.time() + JOIN_SECONDS)
+    gid = _open(chat_id, kind, st, time.time() + GAMES[kind]['join'])
     if not gid:
         _db.release_cooldown(0, chat_id, 'party_' + kind, now)
         return "🐽 У чаті вже йде гра. Дограйте її спершу."
