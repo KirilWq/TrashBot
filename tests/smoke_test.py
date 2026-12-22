@@ -125,6 +125,8 @@ web_checks = [("GET", "/api/webapp/today?chat_id=-100500", None), ("GET", "/api/
               ("GET", "/api/webapp/user?chat_id=-100500", None)]
 web_checks += [("POST", "/api/webapp/execute", {"chat_id": -100500, "command": c})
                for c in ("daily", "quests", "week", "boss", "boss_attack", "menu")]
+# Веб-застосунок після вибору чату шле chat_id рядком
+web_checks += [("POST", "/api/webapp/execute", {"chat_id": "-100500", "command": "quests"})]
 for method, url, body in web_checks:
     before = len(errors)
     try:

@@ -14608,6 +14608,11 @@ def api_execute_command():
         user_id = user_data.get('id')
         chat_id = data.get('chat_id')
         command = data.get('command')
+        # Веб-застосунок може надіслати chat_id рядком (після вибору чату в списку)
+        try:
+            chat_id = int(chat_id) if chat_id not in (None, '', 0, '0') else -1
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'message': 'Bad chat_id'}), 400
         
         logger.info(f"WebApp execute: user_id={user_id}, chat_id={chat_id}, command={command}")
         

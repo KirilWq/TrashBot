@@ -1304,7 +1304,7 @@ async function loadUserChats() {
             });
 
             chatSelect.addEventListener('change', (e) => {
-                userData.chat_id = e.target.value;
+                userData.chat_id = Number(e.target.value);
                 console.log('✅ Chat changed to:', userData.chat_id);
                 // Reload all data for new chat
                 loadUserData();
