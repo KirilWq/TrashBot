@@ -35,7 +35,7 @@ function hmText(seconds) {
     const totalMin = Math.max(1, Math.ceil(seconds / 60));
     const h = Math.floor(totalMin / 60);
     const m = totalMin % 60;
-    return h > 0 ? `${h} год ${m} хв` : `${m} хв`;
+    return [h > 0 ? `${h} год` : '', m > 0 ? `${m} хв` : ''].filter(Boolean).join(' ');
 }
 
 // «🍎 Вітаміни» → іконка й назва окремо

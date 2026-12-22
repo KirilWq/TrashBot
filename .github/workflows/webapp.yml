@@ -34,17 +34,3 @@ jobs:
           name: webapp-shots
           path: webapp-shots
           retention-days: 7
-      # TEMP: small pictures into the log
-      - name: Pictures
-        if: always()
-        run: |
-          python - <<'PY'
-          import glob, io, base64, os
-          from PIL import Image
-          for f in sorted(glob.glob('webapp-shots/*.png')):
-              im = Image.open(f).convert('RGB'); k = 390 / im.width
-              im = im.resize((390, int(im.height * k)), Image.LANCZOS)
-              b = io.BytesIO(); im.save(b, 'WEBP', quality=55)
-              s = base64.b64encode(b.getvalue()).decode()
-              for i in range(0, len(s), 8000): print('IMG', os.path.basename(f)[:-4], s[i:i+8000])
-          PY
