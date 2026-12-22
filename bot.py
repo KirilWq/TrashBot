@@ -4059,6 +4059,8 @@ HELP_SECTIONS = [
         ('casino_create', "Створити казино"),
         ('quiz', "Вікторина"), ('quizstats', "Статистика вікторини"),
         ('boss', "Бос-дуелі"), ('tournament', "Турніри"),
+        ('bomb', "Гнойова бомба: кидай, поки не рвонуло (2–8 гравців)"),
+        ('rat', "Щур у хліві: хто не знає слова (3–10 гравців)"),
     ]),
     ('events', "🎄 Івенти", [
         ('events', "Сезонні івенти"), ('advent', "Адвент-календар (14.12–14.01)"), ('snowball', "Кинути сніжку (до 14 січня)"),
@@ -13715,6 +13717,10 @@ stars_shop.setup(bot, flask_app, webapp_user_id, ADMIN_ID,
                  webapp_url=f"{os.environ.get('RENDER_EXTERNAL_URL', 'https://trashbot-n0nd.onrender.com')}/webapp",
                  is_admin=is_admin)
 
+# 🎉 Ігри на кілька людей: /bomb (гнойова бомба) і /rat (щур у хліві)
+import party_games
+party_games.setup(bot)
+
 
 @flask_app.route('/api/webapp/user', methods=['GET'])
 def api_get_user():
@@ -15475,6 +15481,11 @@ def run_bot_with_retry():
     # 📣 Пост про свіже оновлення в усі групи (раз на оновлення, див. update_posts.py)
     update_posts.start(bot)
     newyear_night.start(bot)  # 🎆 пости новорічної ночі рівно за часом
+    # 🎉 Ігри чату, які обірвались перезапуском, тривають далі
+    try:
+        party_games.resume()
+    except Exception as e:
+        logger.warning(f"⚠️ Ігри після перезапуску не продовжились: {e}")
     Thread(target=visuals.warmup, daemon=True).start()  # 🖼 прогрів картинок + час малювання в лог
 
     # 🔔 Нагадування про годування хряка
