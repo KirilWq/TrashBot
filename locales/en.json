@@ -1380,7 +1380,6 @@
 "💰 **БАЛАНС**\n\n💵 Монети:": "💰 **BALANCE**\n\n💵 Coins:",
 "💰 **БАЛАНС**\n\n💵 Монети: 0\n⭐ XP: 0/100\n🏆 Рівень: 1": "💰 **BALANCE**\n\n💵 Coins: 0\n⭐ XP: 0/100\n🏆 Level: 1",
 "💰 **ДОХІД ЗБРАНО!**": "💰 **INCOME COLLECTED!**",
-"💰 +50 монет": "💰 +50 coins",
 "💰 Баланс": "💰 Balance",
 "💰 Виграш: +": "💰 Winnings: +",
 "💰 Витрачено:": "💰 Spent:",
@@ -1599,7 +1598,6 @@
 "❄️ Сніжинка: +1": "❄️ Snowflake: +1",
 "🎲 **Пригода!**": "🎲 **Adventure!**",
 "❄️ Твої сніжинки:": "❄️ Your snowflakes:",
-"💰 100 монет": "💰 100 coins",
 "🍎 Вітаміни ×3": "🍎 Vitamins ×3",
 "🎅 скін «Дід Хряк»": "🎅 «Santa Hog» skin",
 "☃️ скін «Сніговий кабан»": "☃️ «Snow Boar» skin",
@@ -1672,7 +1670,6 @@
 "вільна": "free",
 "XP/год": "XP/h",
 "монет/год": "coins/h",
-"100 монет": "100 coins",
 "Вітаміни ×3": "Vitamins ×3",
 "скін «Дід Хряк»": "skin “Santa Hog”",
 "скін «Сніговий кабан»": "skin “Snow Boar”",
@@ -3722,5 +3719,8 @@
 "💕 **Трахензебітен**\n\nНапиши /trachen, щоб спарувати хряка!\nМожна раз на 12 годин, малі виходять в одному випадку з десяти. Народжуються самі.": "💕 **Trachenzebiten**\n\nSend /trachen to mate your hog!\nOnce in 12 hours, one time in ten there will be kids. They are born on their own.",
 "🧬 МЕНЮ ГЕНЕТИКИ\n\nОсновні команди:\n/genes: гени твого хряка\n/trachen: спарювання, малий як пощастить\n/breed: схрещування, малий напевно (100💰)\n/children: виводок, усе кнопками\n\nМалі:\n/childraid: увесь виводок у рейд\n/childbonus: скільки вони приносять\n/childduel ID: дуель\n/childtrain ID: тренування (50💰)\n\nРідкості генів:": "🧬 GENETICS MENU\n\nMain commands:\n/genes: your hog's genes\n/trachen: mating, a kid if you're lucky\n/breed: breeding, a kid for sure (100💰)\n/children: the litter, all with buttons\n\nKids:\n/childraid: the whole litter goes raiding\n/childbonus: how much they bring\n/childduel ID: duel\n/childtrain ID: training (50💰)\n\nGene rarities:",
 "**Команди:**\n/breed: схрестити з хряком іншого гравця\n/children: твої діти\n/childtop: топ дітей за вагою\n\n**Як працює генетика:**\n• Рідкість: C ⚪ → R 🔵 → E 🟣 → L 🟡 → S 🔴\n• У кожного малого своя рідкість і свій колір\n• Рідкісні важчі від народження й дужчі в рейді": "**Commands:**\n/breed: breed with another player's hog\n/children: your kids\n/childtop: top kids by weight\n\n**How genetics works:**\n• Rarity: C ⚪ → R 🔵 → E 🟣 → L 🟡 → S 🔴\n• Every kid has its own rarity and colour\n• Rare ones are heavier at birth and stronger in raids",
-"Кольори:": "Colours:"
+"Кольори:": "Colours:",
+"Здобич принесуть самі.": "They'll bring the loot themselves.",
+"Я сам покличу.": "I'll call you.",
+"Назад дороги нема.": "There's no way back."
 }
