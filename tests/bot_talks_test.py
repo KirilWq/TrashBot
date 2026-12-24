@@ -329,10 +329,11 @@ n = len(CALLS)
 say("Трешбот, ау", C, 702); idle()
 check(not since(n, 'sendMessage') and not any('secret' in x for x in LOG), 'збій: у чаті тиша, у лозі нема ключа')
 A._cool_until = 0; REPLY[:] = ['хрю', 200]; A._minute.clear()
-A.PER_USER, old = 0, A.PER_USER
+A.PER_USER, old = 1, A.PER_USER
 k = len(ASKED)
 say("Трешбот, ау", C, 704); idle()
-check(len(ASKED) == k, 'денна межа на людину діє')
+say("Трешбот, ау", C, 704); idle()
+check(len(ASKED) == k + 1, 'денна межа на людину діє')
 A.PER_USER = old
 
 # ---------------- встряє в розмову ----------------
