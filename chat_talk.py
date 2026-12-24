@@ -10,7 +10,7 @@ import logging
 import threading
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import db as _db
 import i18n
@@ -26,9 +26,21 @@ TICK = 60
 OPT_IN = ('butt',)       # вимкнено, доки адмін сам не ввімкне
 
 
-def kyiv(ts=None):
+def _zone():
     from zoneinfo import ZoneInfo
-    return datetime.fromtimestamp(time.time() if ts is None else ts, ZoneInfo('Europe/Kiev'))
+    for name in ('Europe/Kyiv', 'Europe/Kiev'):   # на різних серверах є то нова назва, то стара
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            continue
+    return timezone(timedelta(hours=2))
+
+
+KYIV = _zone()
+
+
+def kyiv(ts=None):
+    return datetime.fromtimestamp(time.time() if ts is None else ts, KYIV)
 
 
 def awake(ts):

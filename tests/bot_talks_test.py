@@ -4,7 +4,6 @@
 Run: DATABASE_URL=postgresql://... python tests/bot_talks_test.py ."""
 import os, sys, re, json, time, itertools, threading, logging
 from datetime import datetime
-from zoneinfo import ZoneInfo
 sys.path.insert(0, os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.'))
 os.environ.setdefault('BOT_TOKEN', '123456:FAKE')
 os.environ.setdefault('PORT', '18083')
@@ -121,7 +120,7 @@ def rows(cid):
     return D._q('SELECT id, user_id, topic, due_at, asked_at, asked_msg, postponed FROM promises WHERE chat_id = %s ORDER BY id', (cid,), fetch='all') or []
 
 
-KYIV = ZoneInfo('Europe/Kiev')
+KYIV = T.KYIV
 def at(*a): return datetime(*a, tzinfo=KYIV)
 
 
