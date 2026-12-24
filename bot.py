@@ -36,14 +36,11 @@ from db import (
     get_user_currency, update_user_currency, add_coins, add_xp,
     get_daily_quests, update_daily_quest, reset_daily_quests, claim_daily_quest,
     get_lottery, update_lottery,
-    get_connection, donate_coins_to_chest, update_child_genes,
-    get_team_duel, create_team_duel, update_team_duel_status,
+    get_connection, donate_coins_to_chest,
     get_daily_bonus, update_daily_bonus,
     get_user_stats, update_user_stats, increment_user_stat, update_casino_quest,
     get_shop_items, get_item, add_to_inventory, remove_from_inventory, has_item, get_item_effect,
-    get_trachen_stats, get_last_trachen_time, add_trachen_record,
-    get_pregnancy, create_pregnancy, claim_pregnancy,
-    get_children, add_child, get_all_pregnancies, get_children_count,
+    get_trachen_stats, get_children_count,
     create_tournament, get_tournament, get_active_tournament, join_tournament,
     get_tournament_participants, update_tournament_status, eliminate_participant,
     get_user_tournament_stats,
@@ -55,13 +52,11 @@ from db import (
     buy_skin, equip_skin, has_skin, get_skin_bonus,
     get_active_boss, spawn_boss, attack_boss, get_boss_participants, get_user_boss_stats, get_last_boss_attack_time, save_boss_attack_time, get_last_boss, get_boss_defeat_time, get_random_boss_variety,
     get_active_events, get_all_events, get_user_event_progress, update_event_progress, claim_event_reward, cleanup_duplicate_events, sync_seasonal_event_dates,
-    rename_child, get_child, get_top_children, sacrifice_child, marry_children,
     get_crypto_balance, convert_game_to_crypto, get_conversion_info, CONVERSION_RATE, MIN_CONVERT, MAX_DAILY_WITHDRAW,
     record_crypto_transaction, update_transaction_status, get_user_transactions,
     create_trade, accept_trade, cancel_trade, get_pending_trades,
     get_user_quiz_progress, record_quiz_answer, get_quiz_stats,
-    get_hryak_genes, create_hryak_genes, breed_hryaks, get_genetic_compatibility,
-    get_children_bonuses, train_child, send_child_on_raid, get_child_power, get_active_child_raid, claim_child_raid, get_child_stamina, upgrade_child_stamina,
+    get_hryak_genes, create_hryak_genes,
     # Guild wars functions
     create_territory, get_all_territories, get_territory, capture_territory, collect_territory_income,
     donate_to_chest, get_guild_chest, withdraw_from_chest,
@@ -292,6 +287,12 @@ import upgrades
 import update_posts
 import onboarding
 import newyear_night
+import farm
+import barn
+import trips
+import duels
+import kids
+import idle
 from db import get_weight_history, get_pig_rank
 import db as _db
 
@@ -573,6 +574,7 @@ DAILY_QUESTS = {
     'quiz_3': {'name': '🧠 Розумник', 'desc': 'Дай 3 правильні відповіді у квізі', 'target': 3, 'reward_coins': 50, 'reward_xp': 20},
     'boss_hit': {'name': '🐉 Мисливець', 'desc': 'Вдар боса', 'target': 1, 'reward_coins': 50, 'reward_xp': 20, 'where': 'group'},
     'pig_open': {'name': '🐽 Свинолюб', 'desc': 'Подивись свинку (/pig, /piglet або /svinki)', 'target': 1, 'reward_coins': 30, 'reward_xp': 10},
+    'trip_go': {'name': '🚶 Мандрівник', 'desc': 'Відправ хряка в мандри (/trip)', 'target': 1, 'reward_coins': 40, 'reward_xp': 15, 'since': '2026-12-27'},
     'daily_claim': {'name': '🎁 Щоденний', 'desc': 'Забери щоденний бонус (/daily)', 'target': 1, 'reward_coins': 30, 'reward_xp': 10},
 }
 QUESTS_PER_DAY = 3
@@ -583,7 +585,9 @@ def todays_quests(chat_id):
     """3 квести на сьогодні для цього чату (за Києвом, однакові для всіх у чаті)."""
     day = kyiv_now().strftime('%Y-%m-%d')
     is_group = chat_id < 0
-    pool = [qid for qid, q in DAILY_QUESTS.items() if is_group or q.get('where') != 'group']
+    # 'since': квест з'являється з цього дня, щоб набір не перетасувався посеред дня деплою
+    pool = [qid for qid, q in DAILY_QUESTS.items()
+            if (is_group or q.get('where') != 'group') and q.get('since', '') <= day]
     # Годувальник і Сніданок не випадають разом
     rng = random.Random(f"{day}:{chat_id}")
     rng.shuffle(pool)
@@ -737,7 +741,6 @@ stats_lock = threading.Lock()       # Для stats_data
 warns_lock = threading.Lock()       # Для warns_data
 spam_lock = threading.Lock()        # Для spam_data
 hryak_lock = threading.Lock()       # Для hryaky_data
-duel_lock = threading.Lock()        # Для duels_data
 chat_lock = threading.Lock()        # Для chat_members_cache, chat_member_ids
 manual_lock = threading.Lock()      # Для manual_users
 muted_lock = threading.Lock()       # Для muted_users
@@ -931,95 +934,6 @@ def is_spam_muted(chat_id, user_id):
 
     return False, 0
 
-# ============================================
-# ДУЕЛІ ХРЯКІВ
-# ============================================
-
-# Дуелі тепер зберігаються тільки в БД (JSON файли видалено)
-# Історія дуелей — у team_duels таблиці
-duels_data = {}  # Тільки для короткочасних активних дуелей
-
-# save_duels() видалено — дуелі зберігаються в БД автоматично
-
-def create_duel(chat_id, challenger_id, challenger_hryak):
-    """Створює дуель (зберігається тільки в пам'яті — короткочасні дані)"""
-    duel_id = f"{chat_id}_{challenger_id}_{int(time.time())}"
-    duels_data[duel_id] = {
-        'chat_id': chat_id,
-        'challenger_id': challenger_id,
-        'challenger_hryak': challenger_hryak,
-        'opponent_id': None,
-        'opponent_hryak': None,
-        'status': 'waiting',  # waiting, accepted, finished
-        'message_id': None,
-        'created_at': int(time.time())
-    }
-    # save_duels() видалено — дуелі короткочасні, зберігаються в team_duels таблиці БД
-    return duel_id
-
-def calculate_duel_result(hryak1, hryak2, user1_id=None, user2_id=None, chat_id=None):
-    """Розраховує результат дуелі з урахуванням бонусів скінів"""
-    # Масса впливає на силу (60%)
-    mass_factor1 = hryak1['weight'] * 0.6
-    mass_factor2 = hryak2['weight'] * 0.6
-
-    # Проворність - рандом + досвід (40%)
-    agility1 = random.randint(1, 20) + (hryak1['feed_count'] * 0.1)
-    agility2 = random.randint(1, 20) + (hryak2['feed_count'] * 0.1)
-
-    # 💪 Тренажер: +10% до проворності на 24 год
-    if user1_id and chat_id:
-        agility1 *= 1 + get_buff(user1_id, chat_id, 'agility') / 100
-    if user2_id and chat_id:
-        agility2 *= 1 + get_buff(user2_id, chat_id, 'agility') / 100
-
-    power1 = mass_factor1 + agility1
-    power2 = mass_factor2 + agility2
-
-    # 💪 Прокачка «М'язи»: +3% сили за рівень
-    if user1_id and chat_id:
-        power1 *= upgrades.duel_multiplier(user1_id, chat_id)
-    if user2_id and chat_id:
-        power2 *= upgrades.duel_multiplier(user2_id, chat_id)
-
-    # Отримуємо бонуси удачі від скінів (впливають на шанс крита)
-    luck1 = 0
-    luck2 = 0
-    if user1_id and chat_id:
-        luck1 = get_skin_bonus(user1_id, chat_id, 'luck_bonus')  # уже з all_bonus
-    if user2_id and chat_id:
-        luck2 = get_skin_bonus(user2_id, chat_id, 'luck_bonus')  # уже з all_bonus
-
-    # Критичний удар (10% + бонус удачі, кожен % удачі = +0.5% крита)
-    crit_chance1 = 0.1 + (luck1 * 0.5 / 100)
-    crit_chance2 = 0.1 + (luck2 * 0.5 / 100)
-    # 🍀 Підкова: +5% до шансу криту на 24 год
-    if user1_id and chat_id:
-        crit_chance1 += get_buff(user1_id, chat_id, 'luck') / 100
-    if user2_id and chat_id:
-        crit_chance2 += get_buff(user2_id, chat_id, 'luck') / 100
-    
-    crit1 = random.random() < crit_chance1
-    crit2 = random.random() < crit_chance2
-
-    if crit1:
-        power1 *= 2
-    if crit2:
-        power2 *= 2
-
-    # Нокаут (5% шанс для слабшого)
-    knockout = False
-    if random.random() < 0.05:
-        knockout = True
-
-    return {
-        'power1': power1,
-        'power2': power2,
-        'crit1': crit1,
-        'crit2': crit2,
-        'knockout': knockout,
-        'winner': 1 if power1 > power2 else (2 if power2 > power1 else 0)
-    }
 # ============================================
 # ХРЯКИ (ТІЛЬКИ БД, JSON файли видалено)
 # ============================================
@@ -1726,6 +1640,15 @@ def grow_hryak(message):
         bot.reply_to(message, "❌ Не вдалося отримати хряка, спробуй ще раз пізніше.")
 
 
+def _idle_hint(user_id, chat_id, markup):
+    """Чим зайнятись, поки годувати рано. Збій підказки не ламає /feed."""
+    try:
+        return idle.hint(user_id, chat_id, markup)
+    except Exception as e:
+        logger.warning(f"⚠️ Підказка під /feed: {e}")
+        return '', markup
+
+
 def feed_reply(user_id, chat_id):
     """Одне годування для /feed і кнопки «Нагодувати». Повертає (текст, parse_mode, кнопки, вдалося)."""
     text, error, _result, _extra = feed_full(user_id, chat_id)
@@ -1736,8 +1659,13 @@ def feed_reply(user_id, chat_id):
         # Не помилка, а звичайний кулдаун: пропонуємо нагадати або використати енергетики
         text = f"⏳ {error}"
         if have > 0:
-            return f"{text}\n\n{energy_prompt(have)}", None, energy_markup(user_id, have, remind=True), False
-        return text + onboarding.wait_tip(user_id), None, feed_reminders.markup(), False
+            more, markup = _idle_hint(user_id, chat_id, energy_markup(user_id, have, remind=True))
+            return f"{text}\n\n{energy_prompt(have)}{more}", None, markup, False
+        tip = onboarding.wait_tip(user_id)
+        if tip:
+            return text + tip, None, feed_reminders.markup(), False
+        more, markup = _idle_hint(user_id, chat_id, feed_reminders.markup())
+        return text + more, None, markup, False
     tip, markup = onboarding.after_feed(user_id, chat_id, bot_username())
     if have > 0:
         text += "\n\n" + energy_prompt(have)
@@ -2056,331 +1984,6 @@ def reply_target(message):
     except Exception as e:
         logger.warning(f"⚠️ reply_target: {e}")
     return None, None
-
-
-def send_duel_challenge(chat_id, challenger_id, hryak, target_id=None, target_name=None, reply_to=None):
-    markup = types.InlineKeyboardMarkup()
-    data = f"duel_accept_{challenger_id}_{hryak['weight']}" + (f"_{target_id}" if target_id else "")
-    markup.add(types.InlineKeyboardButton(
-        text=f"🐗 {hryak['name']} ({hryak['weight']} кг): прийняти виклик!", callback_data=data))
-    who = f"\n🎯 Виклик для: {escape_md_legacy(target_name)}" if target_id else "\nХто прийме виклик?"
-    bot.send_message(
-        chat_id,
-        f'🥊 **ВИКЛИК НА ДУЕЛЬ!**\n\n'
-        f'🐗 {escape_md_legacy(hryak["name"])} ({hryak["weight"]} кг) рветься в бій!{who}\n\n'
-        f'⚔️ На кону: 10-50% маси програвшого!',
-        parse_mode="Markdown", reply_markup=markup, reply_to_message_id=reply_to)
-
-
-@bot.message_handler(commands=['duel'])
-def duel_cmd(message):
-    """Виклик на дуель через inline. Відповіддю на повідомлення або з @ніком: виклик конкретній людині."""
-    target_id, target_name = reply_target(message)
-    if target_id and target_id != message.from_user.id:
-        hryak = get_hryak(message.from_user.id, message.chat.id)
-        if not hryak:
-            bot.reply_to(message, "❌ Спочатку отримай хряка (/grow)!")
-            return
-        if not get_hryak(target_id, message.chat.id):
-            bot.reply_to(message, "❌ Цей гравець ще не має хряка в цьому чаті.")
-            return
-        send_duel_challenge(message.chat.id, message.from_user.id, hryak, target_id, target_name,
-                            reply_to=message.message_id)
-        return
-
-    markup = types.InlineKeyboardMarkup(row_width=2)
-    markup.add(
-        types.InlineKeyboardButton("⚔️ Виклик на дуель", callback_data="duel_start"),
-        types.InlineKeyboardButton("📜 Правила", callback_data="duel_rules")
-    )
-
-    bot.reply_to(message,
-        f"🥊 **ДУЕЛІ ХРЯКІВ**\n\nТисни кнопку і починай.\nХочеш когось конкретного? Відповідай йому командою /duel або напиши /duel @нік",
-        parse_mode="Markdown",
-        reply_markup=markup
-    )
-
-
-@bot.callback_query_handler(func=lambda call: call.data.startswith('duel_rematch_'))
-def duel_rematch_callback(call):
-    """🔁 Реванш: новий виклик тому самому суперникові."""
-    try:
-        chat_id = call.message.chat.id
-        a, b = (int(x) for x in call.data.split('_')[2:4])
-        me = call.from_user.id
-        if me not in (a, b):
-            bot.answer_callback_query(call.id, "❌ Реванш можуть почати лише учасники цієї дуелі.", show_alert=True)
-            return
-        other = b if me == a else a
-        hryak = get_hryak(me, chat_id)
-        if not hryak or not get_hryak(other, chat_id):
-            bot.answer_callback_query(call.id, "❌ Хряка вже немає.", show_alert=True)
-            return
-        stats = get_user_stats(me, chat_id) or {}
-        left = 7200 - (int(time.time()) - int(stats.get('last_duel') or 0))
-        if left > 0:
-            bot.answer_callback_query(call.id, f"⏳ Реванш можна через {left // 3600} год {(left % 3600) // 60} хв.", show_alert=True)
-            return
-        if not mark_gift_sent(f"rematch:{chat_id}:{call.message.message_id}"):
-            bot.answer_callback_query(call.id, "🔁 Реванш уже запропоновано.", show_alert=True)
-            return
-        other_h = hryaky_data.get(f"{chat_id}_{other}") or get_hryak(other, chat_id) or {}
-        bot.answer_callback_query(call.id)
-        send_duel_challenge(chat_id, me, hryak, other, other_h.get('name') or "суперник")
-    except Exception as e:
-        logger.error(f"❌ duel_rematch: {e}", exc_info=True)
-
-
-@bot.callback_query_handler(func=lambda call: call.data in ['duel_start', 'duel_rules', 'duel_create'])
-def duel_menu_callback(call):
-    """Обробка кнопок меню дуелей"""
-    chat_id = call.message.chat.id
-    user_id = call.from_user.id
-
-    if call.data in ['duel_start', 'duel_create']:
-        bot.answer_callback_query(call.id)
-        hryak = get_hryak(user_id, chat_id)
-        if not hryak:
-            bot.send_message(chat_id, "❌ Спочатку отримай хряка (/grow)!", parse_mode="Markdown")
-            return
-
-        send_duel_challenge(chat_id, user_id, hryak)
-
-    elif call.data == 'duel_rules':
-        bot.answer_callback_query(call.id)
-        text = """⚔️ **ПРАВИЛА ДУЕЛЕЙ**
-
-• Маса хряка = 60% сили
-• Спритність = 40% сили
-• 10% шанс на крит (x2 сила)
-• 5% шанс на нокаут
-• Програвший втрачає 10-50% маси
-• Переможець отримує 50% від втраченого
-
-🏆 Тисни «Виклик на дуель», і погнали!"""
-        bot.send_message(chat_id, text, parse_mode="Markdown")
-
-
-@bot.callback_query_handler(func=lambda call: call.data.startswith('duel_accept_'))
-def duel_accept_callback(call):
-    """Прийняття дуелі"""
-    chat_id = call.message.chat.id
-    opponent_id = call.from_user.id
-    opponent_name = call.from_user.first_name
-
-    # Парсим дані з callback_data
-    try:
-        parts = call.data.split('_')
-        challenger_id = int(parts[2])
-        challenger_weight = int(parts[3])
-        target_id = int(parts[4]) if len(parts) > 4 else 0
-    except:
-        bot.answer_callback_query(call.id, "❌ Дуель зламалась, спробуй ще раз.", show_alert=True)
-        return
-
-    if target_id and opponent_id != target_id:
-        bot.answer_callback_query(call.id, "🎯 Цей виклик для іншого гравця. Створи свій: /duel", show_alert=True)
-        return
-
-    # Перевіряємо що це не той самий гравець
-    if opponent_id == challenger_id:
-        bot.answer_callback_query(call.id, "❌ Не можна битися з самим собою!", show_alert=True)
-        return
-
-    # Отримуємо хряків
-    challenger_hryak = get_hryak(challenger_id, chat_id)
-    opponent_hryak = get_hryak(opponent_id, chat_id)
-
-    if not opponent_hryak:
-        bot.answer_callback_query(call.id, "❌ У тебе немає хряка! Напиши /grow", show_alert=True)
-        return
-
-    if not challenger_hryak:
-        bot.answer_callback_query(call.id, "❌ Хряк викликача зник!", show_alert=True)
-        return
-
-    # Перевіряємо кулдаун дуелі (2 години для обох учасників)
-    DUEL_COOLDOWN = 7200  # 2 години в секундах
-    now = int(time.time())
-
-    challenger_stats = get_user_stats(challenger_id, chat_id)
-    opponent_stats = get_user_stats(opponent_id, chat_id)
-
-    challenger_last_duel = challenger_stats.get('last_duel', 0) if challenger_stats else 0
-    opponent_last_duel = opponent_stats.get('last_duel', 0) if opponent_stats else 0
-
-    challenger_cooldown_left = DUEL_COOLDOWN - (now - challenger_last_duel) if challenger_last_duel > 0 else 0
-    opponent_cooldown_left = DUEL_COOLDOWN - (now - opponent_last_duel) if opponent_last_duel > 0 else 0
-
-    if challenger_cooldown_left > 0:
-        hours_left = int(challenger_cooldown_left / 3600)
-        minutes_left = int((challenger_cooldown_left % 3600) / 60)
-        bot.answer_callback_query(call.id, f"⏳ Викликач ще в кулдауні! Залишилось: {hours_left} год {minutes_left} хв", show_alert=True)
-        return
-
-    if opponent_cooldown_left > 0:
-        hours_left = int(opponent_cooldown_left / 3600)
-        minutes_left = int((opponent_cooldown_left % 3600) / 60)
-        bot.answer_callback_query(call.id, f"⏳ Ти ще в кулдауні! Залишилось: {hours_left} год {minutes_left} хв", show_alert=True)
-        return
-
-    # Кулдаун обох гравців «займається» одним запитом: два різні виклики за секунду не дадуть двох дуелей
-    ok_c, _ = claim_cooldown(challenger_id, chat_id, 'duel', DUEL_COOLDOWN, now)
-    if not ok_c:
-        bot.answer_callback_query(call.id, "⏳ Викликач ще в кулдауні!", show_alert=True)
-        return
-    ok_o, _ = claim_cooldown(opponent_id, chat_id, 'duel', DUEL_COOLDOWN, now)
-    if not ok_o:
-        release_cooldown(challenger_id, chat_id, 'duel', now)
-        bot.answer_callback_query(call.id, "⏳ Ти ще в кулдауні!", show_alert=True)
-        return
-
-    # Один виклик — одна дуель: два швидкі натискання «Прийняти» не зіграють її двічі
-    if not mark_gift_sent(f"duel:{chat_id}:{call.message.message_id}"):
-        release_cooldown(challenger_id, chat_id, 'duel', now)
-        release_cooldown(opponent_id, chat_id, 'duel', now)
-        bot.answer_callback_query(call.id, "⚔️ Цю дуель уже прийнято.", show_alert=True)
-        return
-
-    # Розраховуємо результат з урахуванням бонусів скінів
-    result = calculate_duel_result(
-        challenger_hryak, 
-        opponent_hryak,
-        user1_id=challenger_id,
-        user2_id=opponent_id,
-        chat_id=chat_id
-    )
-
-    # Визначаємо переможця
-    if result['knockout']:
-        winner = 2 if result['winner'] == 1 else 1
-        knockout_text = "🥊 НОКАУТ!"
-    else:
-        winner = result['winner']
-        knockout_text = ""
-
-    loss_percent = random.randint(10, 50) / 100
-
-    if winner == 1:
-        winner_hryak = challenger_hryak
-        loser_hryak = opponent_hryak
-        winner_name = challenger_hryak['name']
-        loser_name = opponent_hryak['name']
-    elif winner == 2:
-        winner_hryak = opponent_hryak
-        loser_hryak = challenger_hryak
-        winner_name = opponent_hryak['name']
-        loser_name = challenger_hryak['name']
-    else:
-        winner_name = "Нічия"
-        loser_name = ""
-
-    shield_text = ""
-    if winner != 0:
-        # 🛡️ Щит програвшого: втрата на 10% ваги менша (одноразово)
-        loser_id = opponent_id if winner == 1 else challenger_id
-        shield = take_buff(loser_id, chat_id, 'shield')
-        if shield:
-            loss_percent = max(0, loss_percent - shield / 100)
-            shield_text = "🛡️ Щит зменшив втрату!\n"
-        loss = int(loser_hryak['weight'] * loss_percent)
-        gain = int(loss * 0.5)
-
-        loser_hryak['weight'] = max(1, loser_hryak['weight'] - loss)
-        winner_hryak['weight'] += gain
-
-        save_hryak(winner_hryak); save_hryak(loser_hryak)
-
-        result_text = f"""
-🥊 **РЕЗУЛЬТАТИ ДУЕЛІ!** {knockout_text}
-
-🏆 Переможець: {winner_name}
-💀 Програвший: {loser_name}
-
-{shield_text}📉 {loser_name} втратив {loss} кг ({int(loss_percent*100)}%)
-📈 {winner_name} отримав {gain} кг
-
-💪 Сила переможця: {result['power1'] if winner == 1 else result['power2']:.1f}
-💪 Сила програвшого: {result['power1'] if winner == 2 else result['power2']:.1f}
-{"⚡️ КРИТИЧНИЙ УДАР!" if result["crit1"] or result["crit2"] else ""}
-"""
-    else:
-        result_text = f"""
-🤝 **НІЧИЯ!**
-
-Сили рівні, ніхто нікого не продавив.
-
-💪 Сила викликача: {result['power1']:.1f}
-💪 Сила суперника: {result['power2']:.1f}
-"""
-
-    bot.answer_callback_query(call.id, "⚔️ Дуель завершена!")
-
-    # Оновлюємо кулдаун дуелі для обох учасників
-    duel_time = int(time.time())
-
-    # Оновлюємо статистику дуелей для обох учасників
-    if winner == 1:
-        # Переможець - challenger
-        challenger_stats = get_user_stats(challenger_id, chat_id) or {'duels_won': 0, 'duels_lost': 0, 'quests_completed': 0, 'total_weight_gained': 0, 'casino_wins': 0, 'casino_losses': 0, 'last_duel': 0}
-        opponent_stats = get_user_stats(opponent_id, chat_id) or {'duels_won': 0, 'duels_lost': 0, 'quests_completed': 0, 'total_weight_gained': 0, 'casino_wins': 0, 'casino_losses': 0, 'last_duel': 0}
-        challenger_stats['duels_won'] += 1
-        opponent_stats['duels_lost'] += 1
-        challenger_stats['last_duel'] = duel_time
-        opponent_stats['last_duel'] = duel_time
-        update_user_stats(challenger_id, chat_id, challenger_stats)
-        update_user_stats(opponent_id, chat_id, opponent_stats)
-    elif winner == 2:
-        # Переможець - opponent
-        challenger_stats = get_user_stats(challenger_id, chat_id) or {'duels_won': 0, 'duels_lost': 0, 'quests_completed': 0, 'total_weight_gained': 0, 'casino_wins': 0, 'casino_losses': 0, 'last_duel': 0}
-        opponent_stats = get_user_stats(opponent_id, chat_id) or {'duels_won': 0, 'duels_lost': 0, 'quests_completed': 0, 'total_weight_gained': 0, 'casino_wins': 0, 'casino_losses': 0, 'last_duel': 0}
-        challenger_stats['duels_lost'] += 1
-        opponent_stats['duels_won'] += 1
-        challenger_stats['last_duel'] = duel_time
-        opponent_stats['last_duel'] = duel_time
-        update_user_stats(challenger_id, chat_id, challenger_stats)
-        update_user_stats(opponent_id, chat_id, opponent_stats)
-    else:
-        # Нічия
-        challenger_stats = get_user_stats(challenger_id, chat_id) or {'duels_won': 0, 'duels_lost': 0, 'quests_completed': 0, 'total_weight_gained': 0, 'casino_wins': 0, 'casino_losses': 0, 'last_duel': 0}
-        opponent_stats = get_user_stats(opponent_id, chat_id) or {'duels_won': 0, 'duels_lost': 0, 'quests_completed': 0, 'total_weight_gained': 0, 'casino_wins': 0, 'casino_losses': 0, 'last_duel': 0}
-        challenger_stats['duels_lost'] += 1
-        opponent_stats['duels_lost'] += 1
-        challenger_stats['last_duel'] = duel_time
-        opponent_stats['last_duel'] = duel_time
-        update_user_stats(challenger_id, chat_id, challenger_stats)
-        update_user_stats(opponent_id, chat_id, opponent_stats)
-
-    # Оновлюємо квести за перемогу в дуелі
-    if winner == 1:
-        winner_user_id = challenger_id
-    elif winner == 2:
-        winner_user_id = opponent_id
-    else:
-        winner_user_id = None
-    
-    quest_lines = []
-    if winner_user_id:
-        quest_lines = quest_event(winner_user_id, chat_id, 'win_2_duels')
-
-        # 🐰 ІВЕНТ: Великдень - перемога в дуелі = прогрес
-        add_event_progress(winner_user_id, chat_id, 'easter', 1)
-        check_event_random_drop(winner_user_id, chat_id, 'easter', 'дуелі хряків')
-        # 🎄 ІВЕНТ: Різдво - ті самі дії дають сніжинки
-        add_event_progress(winner_user_id, chat_id, 'christmas', 1)
-        check_event_random_drop(winner_user_id, chat_id, 'christmas', 'дуелі хряків')
-
-    rematch_kb = types.InlineKeyboardMarkup()
-    rematch_kb.add(types.InlineKeyboardButton("🔁 Реванш", callback_data=f"duel_rematch_{challenger_id}_{opponent_id}"))
-
-    # Редагуємо повідомлення з дуеллю
-    bot.edit_message_text(
-        chat_id=chat_id,
-        message_id=call.message.message_id,
-        text=f"🥊 **ВИКЛИК НА ДУЕЛЬ!**\n\nПрийняв: {escape_md_legacy(opponent_name or '')}\n\n{result_text}" + ("\n\n" + "\n".join(quest_lines) if quest_lines else ""),
-        parse_mode="Markdown",
-        reply_markup=rematch_kb
-    )
 
 
 # ============================================
@@ -2709,291 +2312,6 @@ def lottery_cmd(message):
     except Exception as e:
         logger.error(f"❌ Помилка /lottery: {e}", exc_info=True)
         bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-# ============================================
-# КОМАНДНІ ДУЕЛІ (2v2, 3v3)
-# ============================================
-
-@bot.message_handler(commands=['duelteambattle'])
-def duelteambattle_cmd(message):
-    """Створити командну дуель"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        hryak = get_hryak(user_id, chat_id)
-        if not hryak:
-            bot.reply_to(message, "❌ Спочатку отримай хряка (/grow)!")
-            return
-        
-        text = f"""⚔️ **КОМАНДНА ДУЕЛЬ**
-
-🐗 {escape_md_legacy(hryak['name'])} ({hryak['weight']} кг) збирає команду!
-
-Хочеш у команду? Тисни кнопку нижче.
-До 3 гравців, які встигнуть першими, складуть команду 1.
-"""
-        
-        markup = types.InlineKeyboardMarkup()
-        markup.add(types.InlineKeyboardButton("🔥 Приєднатися до команди 1", callback_data=f"team1_join_{user_id}"))
-        
-        msg = bot.reply_to(message, text, parse_mode="Markdown", reply_markup=markup)
-        
-        # Зберігаємо дуель
-        duel_id = f"team_{chat_id}_{int(time.time())}"
-        create_team_duel(duel_id, chat_id, [{'user_id': user_id, 'hryak': hryak}], [], status='waiting')
-        
-    except Exception as e:
-        logger.error(f"❌ Помилка /duelteambattle: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.callback_query_handler(func=lambda call: call.data.startswith('team1_join_'))
-def team1_join_callback(call):
-    """Приєднання до команди 1"""
-    chat_id = call.message.chat.id
-    user_id = call.from_user.id
-    
-    try:
-        hryak = get_hryak(user_id, chat_id)
-        if not hryak:
-            bot.answer_callback_query(call.id, "❌ У тебе немає хряка!", show_alert=True)
-            return
-        
-        # Знаходимо дуель
-        duel_id = f"team_{chat_id}_{call.message.message_id}"
-        duel = get_team_duel(duel_id)
-        
-        if not duel:
-            bot.answer_callback_query(call.id, "❌ Дуель не знайдено!", show_alert=True)
-            return
-        
-        if len(duel['team1']) >= 3:
-            bot.answer_callback_query(call.id, "❌ Команда 1 повна!", show_alert=True)
-            return
-        
-        # Додаємо до команди
-        duel['team1'].append({'user_id': user_id, 'hryak': hryak})
-        
-        text = f"""⚔️ **КОМАНДНА ДУЕЛЬ**
-
-Команда 1 ({len(duel['team1'])}/3):
-"""
-        for player in duel['team1']:
-            text += f"🐗 {player['hryak']['name']} ({player['hryak']['weight']} кг)\n"
-        
-        text += "\nКоманда 2 (0/3):\n"
-        text += "Натисни кнопку, щоб приєднатися!\n"
-        
-        markup = types.InlineKeyboardMarkup()
-        if len(duel['team1']) < 3:
-            markup.add(types.InlineKeyboardButton("🔥 Приєднатися до команди 1", callback_data=f"team1_join_{user_id}"))
-        markup.add(types.InlineKeyboardButton("⚔️ Створити команду 2", callback_data=f"team2_create_{call.message.message_id}"))
-        
-        bot.edit_message_text(text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="Markdown", reply_markup=markup)
-        bot.answer_callback_query(call.id, "✅ Приєднано до команди 1!")
-        
-    except Exception as e:
-        logger.error(f"❌ Помилка team1_join: {e}", exc_info=True)
-        bot.answer_callback_query(call.id, "❌ Щось зламалось, спробуй ще раз.", show_alert=True)
-
-
-@bot.callback_query_handler(func=lambda call: call.data.startswith('team2_create_'))
-def team2_create_callback(call):
-    """Створення команди 2"""
-    chat_id = call.message.chat.id
-    user_id = call.from_user.id
-    
-    try:
-        hryak = get_hryak(user_id, chat_id)
-        if not hryak:
-            bot.answer_callback_query(call.id, "❌ У тебе немає хряка!", show_alert=True)
-            return
-        
-        msg_id = call.data.split('_')[-1]
-        duel_id = f"team_{chat_id}_{msg_id}"
-        duel = get_team_duel(duel_id)
-        
-        if not duel:
-            bot.answer_callback_query(call.id, "❌ Дуель не знайдено!", show_alert=True)
-            return
-        
-        if len(duel['team1']) < 2:
-            bot.answer_callback_query(call.id, "❌ Потрібно мінімум 2 гравці в команді 1!", show_alert=True)
-            return
-        
-        # Додаємо до команди 2
-        duel['team2'].append({'user_id': user_id, 'hryak': hryak})
-        
-        text = f"""⚔️ **КОМАНДНА ДУЕЛЬ**
-
-Команда 1 ({len(duel['team1'])}):
-"""
-        for player in duel['team1']:
-            text += f"🐗 {player['hryak']['name']} ({player['hryak']['weight']} кг)\n"
-        
-        text += f"\nКоманда 2 ({len(duel['team2'])}/3):\n"
-        text += f"🐗 {hryak['name']} ({hryak['weight']} кг)\n"
-        text += "\nНатисни кнопку, щоб приєднатися до команди 2!\n"
-        
-        markup = types.InlineKeyboardMarkup()
-        if len(duel['team2']) < 3:
-            markup.add(types.InlineKeyboardButton("🔥 Приєднатися до команди 2", callback_data=f"team2_join_{user_id}"))
-        markup.add(types.InlineKeyboardButton("⚔️ ПОЧАТИ БИТВУ!", callback_data=f"team_battle_start_{msg_id}"))
-        
-        bot.edit_message_text(text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="Markdown", reply_markup=markup)
-        bot.answer_callback_query(call.id, "✅ Команду 2 створено!")
-        
-    except Exception as e:
-        logger.error(f"❌ Помилка team2_create: {e}", exc_info=True)
-        bot.answer_callback_query(call.id, "❌ Щось зламалось, спробуй ще раз.", show_alert=True)
-
-
-@bot.callback_query_handler(func=lambda call: call.data.startswith('team2_join_'))
-def team2_join_callback(call):
-    """Приєднання до команди 2"""
-    chat_id = call.message.chat.id
-    user_id = call.from_user.id
-    
-    try:
-        hryak = get_hryak(user_id, chat_id)
-        if not hryak:
-            bot.answer_callback_query(call.id, "❌ У тебе немає хряка!", show_alert=True)
-            return
-        
-        msg_id = call.data.split('_')[-1]
-        duel_id = f"team_{chat_id}_{msg_id}"
-        duel = get_team_duel(duel_id)
-        
-        if not duel:
-            bot.answer_callback_query(call.id, "❌ Дуель не знайдено!", show_alert=True)
-            return
-        
-        if len(duel['team2']) >= 3:
-            bot.answer_callback_query(call.id, "❌ Команда 2 повна!", show_alert=True)
-            return
-        
-        duel['team2'].append({'user_id': user_id, 'hryak': hryak})
-        
-        text = f"""⚔️ **КОМАНДНА ДУЕЛЬ**
-
-Команда 1 ({len(duel['team1'])}):
-"""
-        for player in duel['team1']:
-            text += f"🐗 {player['hryak']['name']} ({player['hryak']['weight']} кг)\n"
-        
-        text += f"\nКоманда 2 ({len(duel['team2'])}/3):\n"
-        for player in duel['team2']:
-            text += f"🐗 {player['hryak']['name']} ({player['hryak']['weight']} кг)\n"
-        
-        markup = types.InlineKeyboardMarkup()
-        if len(duel['team2']) < 3:
-            markup.add(types.InlineKeyboardButton("🔥 Приєднатися до команди 2", callback_data=f"team2_join_{user_id}"))
-        if len(duel['team2']) >= 2:
-            markup.add(types.InlineKeyboardButton("⚔️ ПОЧАТИ БИТВУ!", callback_data=f"team_battle_start_{msg_id}"))
-        
-        bot.edit_message_text(text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="Markdown", reply_markup=markup)
-        bot.answer_callback_query(call.id, "✅ Приєднано до команди 2!")
-        
-    except Exception as e:
-        logger.error(f"❌ Помилка team2_join: {e}", exc_info=True)
-        bot.answer_callback_query(call.id, "❌ Щось зламалось, спробуй ще раз.", show_alert=True)
-
-
-@bot.callback_query_handler(func=lambda call: call.data.startswith('team_battle_start_'))
-def team_battle_start_callback(call):
-    """Початок командної битви"""
-    chat_id = call.message.chat.id
-    user_id = call.from_user.id
-    
-    try:
-        msg_id = call.data.split('_')[-1]
-        duel_id = f"team_{chat_id}_{msg_id}"
-        duel = get_team_duel(duel_id)
-        
-        if not duel:
-            bot.answer_callback_query(call.id, "❌ Дуель не знайдено!", show_alert=True)
-            return
-        
-        if len(duel['team1']) < 2 or len(duel['team2']) < 2:
-            bot.answer_callback_query(call.id, "❌ Потрібно мінімум 2 гравці в кожній команді!", show_alert=True)
-            return
-        
-        # Розраховуємо силу команд
-        team1_weight = sum(p['hryak']['weight'] for p in duel['team1'])
-        team2_weight = sum(p['hryak']['weight'] for p in duel['team2'])
-        team1_agility = sum(p['hryak'].get('feed_count', 0) for p in duel['team1']) / len(duel['team1'])
-        team2_agility = sum(p['hryak'].get('feed_count', 0) for p in duel['team2']) / len(duel['team2'])
-
-        team1_power = team1_weight * 0.6 + team1_agility * 0.4 + random.randint(0, 50)
-        team2_power = team2_weight * 0.6 + team2_agility * 0.4 + random.randint(0, 50)
-
-        # Бонуси удачі від скінів (середній по команді)
-        # luck_bonus уже включає all_bonus
-        team1_luck = sum(get_skin_bonus(p['user_id'], chat_id, 'luck_bonus')
-                         for p in duel['team1']) / len(duel['team1'])
-        team2_luck = sum(get_skin_bonus(p['user_id'], chat_id, 'luck_bonus')
-                         for p in duel['team2']) / len(duel['team2'])
-
-        # Критичний удар (15% + бонус удачі, кожен % = +0.5% крита)
-        team1_crit_chance = 0.15 + (team1_luck * 0.5 / 100)
-        team2_crit_chance = 0.15 + (team2_luck * 0.5 / 100)
-        
-        team1_crit = random.random() < team1_crit_chance
-        team2_crit = random.random() < team2_crit_chance
-        if team1_crit:
-            team1_power *= 1.5
-        if team2_crit:
-            team2_power *= 1.5
-        
-        # Визначаємо переможця
-        if team1_power > team2_power:
-            winner = 1
-            winner_text = "Команда 1"
-            loser_team = duel['team2']
-            winner_team = duel['team1']
-        elif team2_power > team1_power:
-            winner = 2
-            winner_text = "Команда 2"
-            loser_team = duel['team1']
-            winner_team = duel['team2']
-        else:
-            winner = 0
-            winner_text = "Нічия"
-        
-        # Оновлюємо вагу
-        for player in winner_team:
-            player['hryak']['weight'] = int(player['hryak']['weight'] * 1.1)  # +10%
-            save_hryak_to_db(f"{chat_id}_{player['user_id']}", player['hryak'])
-        
-        for player in loser_team:
-            player['hryak']['weight'] = int(player['hryak']['weight'] * 0.95)  # -5%
-            save_hryak_to_db(f"{chat_id}_{player['user_id']}", player['hryak'])
-        
-        # Оновлюємо квести за перемогу в дуелі
-        for player in winner_team:
-            quest_event(player['user_id'], chat_id, 'win_2_duels')
-        
-        text = f"""⚔️ **РЕЗУЛЬТАТИ КОМАНДНОЇ БИТВИ!**
-
-{winner_text} перемогла!
-
-💪 Сила Команди 1: {team1_power:.1f}
-💪 Сила Команди 2: {team2_power:.1f}
-{"⚡️ КРИТИЧНИЙ УДАР Команди 1!" if team1_crit else ""}
-{"⚡️ КРИТИЧНИЙ УДАР Команди 2!" if team2_crit else ""}
-
-🏆 Переможці отримали +10% до ваги!
-💀 Програвші втратили 5% ваги.
-"""
-        
-        bot.edit_message_text(text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="Markdown")
-        bot.answer_callback_query(call.id, f"⚔️ {winner_text} перемогла!")
-        
-    except Exception as e:
-        logger.error(f"❌ Помилка team_battle: {e}", exc_info=True)
-        bot.answer_callback_query(call.id, "❌ Щось зламалось, спробуй ще раз.", show_alert=True)
 
 
 @bot.message_handler(commands=['menu'])
@@ -3390,7 +2708,7 @@ def menu_callback(call):
         text = "🎯 **Лотерея**\n\nНапиши /lottery і спробуй удачу за 5 кг!"
 
     elif command == 'trachen':
-        text = "💕 **Трахензебітен**\n\nНапиши /trachen, щоб спарувати хряка!\nКулдаун: 12 годин\nШанс вагітності: 10%"
+        text = "💕 **Трахензебітен**\n\nНапиши /trachen, щоб спарувати хряка!\nМожна раз на 12 годин, малі виходять в одному випадку з десяти. Народжуються самі."
 
     elif command == 'children':
         text = "👶 **Діти**\n\nНапиши /children і подивись на свій виводок!"
@@ -4039,7 +3357,10 @@ HELP_SECTIONS = [
         ('my', "Мій хряк"), ('name', "Перейменувати хряка"),
         ('hryaketop', "Топ хряків чату"), ('globaltop', "Глобальний топ хряків"),
         ('achievements', "Досягнення"), ('mystats', "Моя статистика"),
-        ('duel', "Дуель хряків"), ('duelteambattle', "Командна дуель"),
+        ('now', "Що хряк може зробити просто зараз"),
+        ('trip', "Мандри: хряк іде на кілька годин і вертається з історією"),
+        ('barn', "Спільний хлів: скидайтесь монетами, щодня їжте кашу"),
+        ('duel', "Дуель хряків"), ('duelteambattle', "Стінка на стінку, 2 на 2 або 3 на 3"),
         ('upgrade', "Прокачка хряка"),
     ]),
     ('eco', "💰 Економіка", [
@@ -4070,11 +3391,11 @@ HELP_SECTIONS = [
     ]),
     ('family', "💕 Генетика й діти", [
         ('trachen', "Трахензебітен (спарювання)"), ('pregnancies', "Вагітні хряки"),
-        ('claimchildren', "Забрати дітей після пологів"), ('breed', "Схрестити хряків"),
+        ('breed', "Схрестити хряків"),
         ('genes', "Гени хряка"), ('children', "Мої діти"),
         ('childinfo', "Інформація про дитину"), ('childtrain', "Тренувати дитину"),
-        ('childduel', "Дуель дитини"), ('childraid', "Відправити дитину в рейд"),
-        ('childclaim', "Нагорода за рейд"), ('childmarry', "Одружити дітей"),
+        ('childduel', "Дуель дитини"), ('childraid', "Весь виводок у рейд"),
+        ('childmarry', "Одружити дітей"),
         ('childbonus', "Бонуси від дітей"), ('childtop', "Топ дітей"),
         ('renamechild', "Перейменувати дитину"), ('genetics_menu', "Меню генетики"),
     ]),
@@ -7044,297 +6365,8 @@ def spam_cmd(message):
 
 
 # ============================================
-# ТРАХЕНЗЕБІТЕН - СПАРЮВАННЯ ХРЯКІВ
+# 🧬 /genes (спарювання, діти й рейди живуть у kids.py)
 # ============================================
-
-TRACHEN_COOLDOWN = 43200  # 12 годин в секундах
-TRACHEN_ENERGY_COST = 10
-TRACHEN_PREGNANCY_CHANCE = 0.1  # 10% шанс вагітності
-
-@bot.message_handler(commands=['trachen'])
-def trachen_cmd(message):
-    """Трахензебітен - спарювання хряків"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        # Перевіряємо чи є хряк
-        hryak = get_hryak(user_id, chat_id)
-        if not hryak:
-            bot.reply_to(message, "❌ У тебе ще немає хряка! Введи /grow")
-            return
-
-        # Перевірка ліміту дітей (максимум 10)
-        children_count = get_children_count(user_id, chat_id)
-        if children_count >= 10:
-            bot.reply_to(message, f"""❌ **ДОСЯГНУТО ЛІМІТ ДІТЕЙ!**
-
-У тебе вже {children_count}/10 дітей.
-
-**Що робити:**
-• /sacrificechild: принести дитину в жертву
-• /childmarry: одружити дітей, підуть онуки
-
-Звільниш місце, і знову зможеш мати дітей!""")
-            return
-
-        # Перевіряємо кулдаун
-        last_trachen_time = get_last_trachen_time(user_id, chat_id)
-        now = int(time.time())
-        time_since_last = now - last_trachen_time
-
-        if last_trachen_time > 0 and time_since_last < TRACHEN_COOLDOWN:
-            hours_left = int((TRACHEN_COOLDOWN - time_since_last) / 3600)
-            minutes_left = int(((TRACHEN_COOLDOWN - time_since_last) % 3600) / 60)
-            bot.reply_to(message, f"⏳ Ще рано! Трахензебітен доступний раз на 12 годин.\n\nЗалишилось: {hours_left} год {minutes_left} хв")
-            return
-        
-        # Витрачаємо енергію
-        energy = TRACHEN_ENERGY_COST
-        
-        # Перевіряємо чи є партнер
-        partner_id = None
-        partner_hryak = None
-        
-        # Якщо є згадка користувача
-        if message.reply_to_message and message.reply_to_message.from_user:
-            partner_id = message.reply_to_message.from_user.id
-            partner_hryak = get_hryak(partner_id, chat_id)
-            if not partner_hryak:
-                bot.reply_to(message, "❌ У цього користувача немає хряка!")
-                return
-            if partner_id == user_id:
-                bot.reply_to(message, "❌ Не можна з самим собою!")
-                return
-        
-        # Якщо немає партнера - вибираємо випадкового
-        if not partner_id:
-            # Отримуємо всіх гравців з хряками
-            all_hryaky = []
-            for key, h in hryaky_data.items():
-                if h.get('chat_id') == chat_id and h.get('user_id') != user_id:
-                    all_hryaky.append(h)
-            
-            if not all_hryaky:
-                bot.reply_to(message, "❌ Немає інших гравців з хряками в чаті!")
-                return
-            
-            partner_hryak = random.choice(all_hryaky)
-            partner_id = partner_hryak['user_id']
-        
-        # Розраховуємо зміну ваги (від -15 до +25 кг)
-        weight_change = random.randint(-15, 25)
-        
-        # Шанс вагітності (10%)
-        is_pregnant = random.random() < TRACHEN_PREGNANCY_CHANCE
-        children_count = 0
-        
-        if is_pregnant:
-            # Вагітність може настати у будь-якого з партнерів (50/50)
-            pregnant_user = user_id if random.random() < 0.5 else partner_id
-            pregnant_hryak_name = hryak['name'] if pregnant_user == user_id else partner_hryak['name']
-            other_user = partner_id if pregnant_user == user_id else user_id
-            other_hryak_name = partner_hryak['name'] if pregnant_user == user_id else hryak['name']
-            
-            # Кількість дітей (1-3)
-            children_count = random.randint(1, 3)
-            
-            # Створюємо вагітність
-            create_pregnancy(
-                pregnant_user, chat_id,
-                other_user, other_hryak_name,
-                pregnant_hryak_name, children_count
-            )
-        
-        # Записуємо трахензебітен
-        add_trachen_record(user_id, chat_id, partner_id, partner_hryak['name'], weight_change, energy)
-        
-        # Оновлюємо вагу хряка
-        old_weight = hryak['weight']
-        hryak['weight'] = max(1, hryak['weight'] + weight_change)
-        if hryak['weight'] > hryak['max_weight']:
-            hryak['max_weight'] = hryak['weight']
-        save_hryak_to_db(f"{chat_id}_{user_id}", hryak)
-
-        # Формуємо повідомлення
-        emoji = "💕" if weight_change > 0 else "😔"
-        pregnancy_emoji = "🤰" if is_pregnant else ""
-
-        # Екрануємо спеціальні символи в іменах хряків
-        hryak_name = escape_markdown(hryak['name'])
-        partner_name = escape_markdown(partner_hryak['name'])
-
-        text = f"""{emoji} **Трахензебітен відбувся!**
-
-🐷 Твій хряк: {hryak_name}
-💑 Партнер: {partner_name}
-⚖️ Зміна ваги: {weight_change:+d} кг ({old_weight} → {hryak['weight']})
-💪 Витрачено енергії: {energy}
-
-{pregnancy_emoji}{"🎉 Вітаємо! Хтось вагітний!" if is_pregnant else ""}"""
-        
-        if is_pregnant:
-            text += f"\n👶 Кількість дітей: {children_count}"
-            text += f"\n⏳ Час до пологів: 10 хвилин"
-        
-        text += f"\n\n⏰ Наступний трахензебітен через 12 годин"
-        
-        bot.reply_to(message, text, parse_mode="Markdown")
-        
-    except Exception as e:
-        logger.error(f"❌ Помилка /trachen: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['breed'])
-def breed_cmd(message):
-    """Схрещування хряків - створення потомства з генетикою"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        parts = message.text.split()
-
-        # Перевіряємо чи є хряк у користувача
-        father_hryak = get_hryak(user_id, chat_id)
-        if not father_hryak:
-            bot.reply_to(message, "❌ У тебе ще немає хряка! Введи /grow")
-            return
-
-        # Перевірка ліміту дітей (максимум 10)
-        children_count = get_children_count(user_id, chat_id)
-        if children_count >= 10:
-            bot.reply_to(message, f"""❌ **ДОСЯГНУТО ЛІМІТ ДІТЕЙ!**
-
-У тебе вже {children_count}/10 дітей.
-
-**Що робити:**
-• /sacrificechild: принести дитину в жертву
-• /childmarry: одружити дітей, підуть онуки
-
-Звільниш місце, і знову зможеш мати дітей!""")
-            return
-
-        # Перевіряємо кулдаун (24 години)
-        BREED_COOLDOWN = 86400
-        last_breed_time = get_last_trachen_time(user_id, chat_id)  # Використовуємо той самий кулдаун
-        now = int(time.time())
-        time_since_last = now - last_breed_time
-
-        if last_breed_time > 0 and time_since_last < BREED_COOLDOWN:
-            hours_left = int((BREED_COOLDOWN - time_since_last) / 3600)
-            minutes_left = int(((BREED_COOLDOWN - time_since_last) % 3600) / 60)
-            bot.reply_to(message, f"⏳ Ще рано! Схрещування доступне раз на 24 години.\n\nЗалишилось: {hours_left} год {minutes_left} хв")
-            return
-
-        # Перевіряємо чи є партнер (reply на повідомлення)
-        if not message.reply_to_message:
-            bot.reply_to(message, """❌ Пиши /breed у відповідь на повідомлення партнера.
-
-**Схрещування** працює як прокачаний /trachen:
-• Потомство успадковує гени батьків
-• Бувають рідкісні комбінації
-• Є шанс на мутації
-• Дитина народжується одразу
-
-⚠️ Ціна: 100 монет""")
-            return
-
-        # Отримуємо партнера
-        partner_id = message.reply_to_message.from_user.id
-        if partner_id == user_id:
-            bot.reply_to(message, "❌ Не можна схрещувати з самим собою!")
-            return
-
-        mother_hryak = get_hryak(partner_id, chat_id)
-        if not mother_hryak:
-            bot.reply_to(message, "❌ У цього користувача немає хряка!")
-            return
-
-        # Перевіряємо чи вистачає монет
-        user_currency = get_user_currency(user_id, chat_id)
-        if not user_currency or user_currency.get('coins', 0) < 100:
-            bot.reply_to(message, "❌ Не вистачає монет: треба 100.")
-            return
-
-        # Списуємо монети
-        if spend_coins(user_id, chat_id, 100) is None:
-            bot.reply_to(message, "❌ Не вистачає монет: треба 100.")
-            return
-
-        # Схрещуємо
-        result = breed_hryaks(user_id, partner_id, chat_id, father_hryak, mother_hryak)
-
-        if not result.get('success'):
-            bot.reply_to(message, f"❌ Не вийшло схрестити: {result.get('error', 'Невідома помилка')}")
-            return
-
-        child = result.get('child')
-
-        # Отримуємо генетичну сумісність
-        compatibility = get_genetic_compatibility(user_id, partner_id, chat_id)
-
-        # Формуємо повідомлення
-        rarity_emoji = GENE_RARITIES.get(child['gene_rarity'], {}).get('color', '⚪')
-        color_emoji = COLOR_TYPES.get(child['color_type'], {}).get('emoji', '🐷')
-
-        # Екрануємо всі динамічні тексти для Markdown
-        child_name_safe = escape_markdown(child['name'])
-        father_name_safe = escape_markdown(father_hryak['name'])
-        mother_name_safe = escape_markdown(mother_hryak['name'])
-        inherited_trait_safe = escape_markdown(child.get('inherited_trait') or '')
-        rarity_name_safe = escape_markdown(GENE_RARITIES.get(child['gene_rarity'], {}).get('name', 'Звичайний'))
-        if compatibility.get('compatibility') == 'unknown':
-            compatibility_text = "Н/Д (гени не знайдено)"
-        else:
-            compatibility_text = compatibility['compatibility']
-        compatibility_safe = escape_markdown(compatibility_text)
-
-        text = "🎉 \\*ПОТОМСТВО СТВОРЕНО\\!\\*\n\n"
-        text += f"👨 Батько: {father_name_safe} \\(ID: {user_id}\\)\n"
-        text += f"👩 Мати: {mother_name_safe} \\(ID: {partner_id}\\)\n\n"
-        text += "👶 \\*Дитина:\\*\n"
-        text += f"{color_emoji} Ім'я: {child_name_safe}\n"
-        text += f"⚖️ Вага: {child['weight']} кг\n"
-        text += f"{rarity_emoji} Рідкість: {rarity_name_safe}\n\n"
-        text += "🧬 \\*Особливості:\\*"
-
-        if child['has_mutation']:
-            text += "\n🔴 \\*МУТАЦІЯ\\!\\* Унікальна здібність\\!"
-        elif child.get('inherited_trait'):
-            text += f"\n✨ {inherited_trait_safe}"
-        else:
-            text += "\n⚪ Без особливих ознак"
-
-        text += f"\n\n💞 Сумісність генів: {compatibility_safe}"
-        text += "\n💰 Витрачено: 100 монет"
-        text += "\n\n⏰ Наступне схрещування через 24 години"
-
-        # Зберігаємо гени дитини
-        try:
-            # Отримуємо ID останньої дитини
-            children = get_children(user_id, chat_id)
-            if children:
-                latest_child = children[0]
-                update_child_genes(
-                    latest_child['id'],
-                    child['gene_rarity'],
-                    child['bonus_type'],
-                    child['bonus_value'],
-                    child['color_type']
-                )
-        except Exception as e:
-            logger.error(f"❌ Помилка збереження генів дитини: {e}")
-
-        # Встановлюємо кулдаун 24 години (той самий як і /trachen)
-        add_trachen_record(user_id, chat_id, partner_id, mother_hryak['name'], 0, 0)
-
-        bot.reply_to(message, text, parse_mode="MarkdownV2")
-
-    except Exception as e:
-        logger.error(f"❌ Помилка /breed: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
 
 @bot.message_handler(commands=['genes'])
 def genes_cmd(message):
@@ -7378,959 +6410,13 @@ def genes_cmd(message):
 
 **Як працює генетика:**
 • Рідкість: C ⚪ → R 🔵 → E 🟣 → L 🟡 → S 🔴
-• Колір дитина бере від батьків
-• Бонуси складаються
-• Мутація дає унікальну здібність"""
+• У кожного малого своя рідкість і свій колір
+• Рідкісні важчі від народження й дужчі в рейді"""
 
         bot.reply_to(message, text, parse_mode="Markdown")
 
     except Exception as e:
         logger.error(f"❌ Помилка /genes: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['childmarry'])
-def child_marry_cmd(message):
-    """Одружити дітей (створити онуків)"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        parts = message.text.split()
-        
-        if len(parts) < 3:
-            bot.reply_to(message, """💕 **ОДРУЖЕННЯ ДІТЕЙ**
-
-Як писати: /childmarry <child1_id> <child2_id>
-
-Приклад: /childmarry 1 2
-
-**Що треба:**
-• Обидві дитини мають бути твої
-• Весілля коштує від 100 монет
-• Народиться онук зі змішаними характеристиками""")
-            return
-        
-        try:
-            child1_id = int(parts[1])
-            child2_id = int(parts[2])
-        except ValueError:
-            bot.reply_to(message, "❌ ID мають бути числами!")
-            return
-        
-        if child1_id == child2_id:
-            bot.reply_to(message, "❌ Не можна одружити з самим собою!")
-            return
-        
-        # Перевіряємо чи є діти
-        children = get_children(user_id, chat_id)
-        child1 = next((c for c in children if c['id'] == child1_id), None)
-        child2 = next((c for c in children if c['id'] == child2_id), None)
-        
-        if not child1 or not child2:
-            bot.reply_to(message, "❌ Дітей не знайдено!")
-            return
-        
-        # Списуємо 100 монет одним запитом (подвійне натискання не спише двічі)
-        if spend_coins(user_id, chat_id, 100) is None:
-            bot.reply_to(message, f"❌ Недостатньо монет! Потрібно 100")
-            return
-        
-        # Створюємо онука
-        grandchild_weight = max(1, int((child1['weight'] + child2['weight']) / 2) + random.randint(-5, 5))
-        grandchild_name = f"{child1['name'][:2]}-{child2['name'][:2]}-G1"
-        
-        # Визначаємо спадкову ознаку
-        traits = ['Швидкий', 'Сильний', 'Розумний', 'Хитрий', 'Великий', 'Малий']
-        inherited_trait = random.choice(traits)
-        
-        add_child(user_id, chat_id, user_id, user_id, grandchild_name, grandchild_weight, inherited_trait)
-        
-        bot.reply_to(message, f"""💕 **ВЕСІЛЛЯ ВІДБУЛОСЯ!**
-
-{child1['name']} + {child2['name']}
-
-👶 Народився онук: {grandchild_name}
-⚖️ Вага: {grandchild_weight} кг
-🧬 Особливість: {inherited_trait}
-
-💰 Витрачено: 100 монет""")
-    except Exception as e:
-        logger.error(f"❌ Помилка /childmarry: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['childtrain'])
-def child_train_cmd(message):
-    """Тренувати дитину"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        parts = message.text.split()
-
-        if len(parts) < 2:
-            bot.reply_to(message, """💪 **ТРЕНУВАННЯ ДИТИНИ**
-
-Використання: /childtrain <child_id>
-
-Вартість: 50 монет
-Ефект: +5 до ваги дитини
-Кулдаун: 12 годин""")
-            return
-
-        try:
-            child_id = int(parts[1])
-        except ValueError:
-            bot.reply_to(message, "❌ ID має бути числом!")
-            return
-
-        # Перевіряємо чи є дитина
-        children = get_children(user_id, chat_id)
-        child = next((c for c in children if c['id'] == child_id), None)
-
-        if not child:
-            bot.reply_to(message, "❌ Дитину не знайдено!")
-            return
-
-        # Перевіряємо кулдаун тренування
-        from db import get_connection
-        conn = get_connection()
-        if conn:
-            cursor = conn.cursor()
-            cursor.execute('SELECT last_train FROM hryak_genes WHERE user_id = %s AND chat_id = %s', (user_id, chat_id))
-            row = cursor.fetchone()
-            last_train = int(row[0]) if row and row[0] else 0
-            cursor.close()
-            conn.close()
-
-            CHILD_TRAIN_COOLDOWN = 43200  # 12 годин
-            now = int(time.time())
-            time_since_last = now - last_train if last_train > 0 else CHILD_TRAIN_COOLDOWN
-
-            if last_train > 0 and time_since_last < CHILD_TRAIN_COOLDOWN:
-                hours_left = int((CHILD_TRAIN_COOLDOWN - time_since_last) / 3600)
-                minutes_left = int(((CHILD_TRAIN_COOLDOWN - time_since_last) % 3600) / 60)
-                bot.reply_to(message, "⏳ **Ще рано!**\n\nЗалишилось: {} год {} хв".format(hours_left, minutes_left))
-                return
-
-        # Перевіряємо баланс
-        currency = get_user_currency(user_id, chat_id)
-        if currency['coins'] < 50:
-            bot.reply_to(message, f"❌ Недостатньо монет! Потрібно 50")
-            return
-
-        # Знімаємо монети
-        if spend_coins(user_id, chat_id, 50) is None:  # одним запитом, без подвійного списання
-            bot.reply_to(message, "❌ Недостатньо монет!")
-            return
-
-        # Збільшуємо вагу
-        new_weight = child['weight'] + 5
-
-        # Оновлюємо дитину і last_train
-        conn = get_connection()
-        if conn:
-            cursor = conn.cursor()
-            cursor.execute('UPDATE children SET weight = %s WHERE id = %s', (new_weight, child_id))
-            # Оновлюємо last_train
-            cursor.execute('''
-                INSERT INTO hryak_genes (user_id, chat_id, last_train)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (user_id, chat_id) DO UPDATE SET last_train = %s
-            ''', (user_id, chat_id, int(time.time()), int(time.time())))
-            conn.commit()
-            cursor.close()
-            conn.close()
-
-        # Екрануємо ім'я дитини
-        child_name_safe = child['name'].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
-
-        bot.reply_to(message, f"""💪 **ТРЕНУВАННЯ ВІДБУЛОСЯ!**
-
-Дитина: {child_name_safe}
-Вага: {child['weight']} → {new_weight} кг (+5)
-
-💰 Витрачено: 50 монет
-⏰ Наступне тренування через 12 годин""")
-    except Exception as e:
-        logger.error(f"❌ Помилка /childtrain: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['childbonus'])
-def child_bonus_cmd(message):
-    """Показати бонуси від дітей"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        bonuses = get_children_bonuses(user_id, chat_id)
-
-        if not bonuses.get('bonuses') or bonuses['children_count'] == 0:
-            bot.reply_to(message, "👶 У тебе ще немає дітей.\n\nА діти додають хряку сили!")
-            return
-
-        total_bonus = bonuses['total_bonus']
-
-        text = f"""🎯 **БОНУСИ ВІД ДІТЕЙ**
-
-👨‍👩‍👧‍👦 Всього дітей: {bonuses['children_count']}
-✨ Загальний бонус: +{total_bonus:.1f}%
-
-**Діти:**
-"""
-        for i, child_bonus in enumerate(bonuses['bonuses'][:10], 1):
-            type_emoji = {'mutation': '🧬', 'legendary': '⭐', 'rare': '🔵', 'normal': '⚪'}.get(child_bonus['bonus_type'], '⚪')
-            text += f"{i}. **{child_bonus['name']}** {type_emoji}\n"
-            text += f"   ⚖️ Вага: {child_bonus['weight']} кг | Вік: {child_bonus['age_days']} дн.\n"
-            text += f"   ✨ Бонус: +{child_bonus['bonus']:.1f}%\n\n"
-
-        if len(bonuses['bonuses']) > 10:
-            text += f"... і ще {len(bonuses['bonuses']) - 10} дітей\n"
-
-        text += f"""
-**Як працюють бонуси:**
-• Бонус іде в силу твого хряка
-• Дитина з мутацією дає бонус 2x
-• За кожен день віку дитина додає ще +10%
-• Максимальний вік для бонусу: 30 днів"""
-
-        bot.reply_to(message, text, parse_mode="Markdown")
-
-    except Exception as e:
-        logger.error(f"❌ Помилка /childbonus: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['childraid'])
-def child_raid_cmd(message):
-    """Відправити дитину в рейд"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        parts = message.text.split()
-
-        if len(parts) < 2:
-            bot.reply_to(message, """❌ **Використання:** /childraid <ID дитини> [тип]
-
-**Типи рейдів:**
-• coins: по монети (типово)
-• xp: по досвід
-• items: по предмети
-
-**Приклад:** `/childraid 123 coins`""")
-            return
-
-        child_id = int(parts[1])
-        raid_type = parts[2].lower() if len(parts) > 2 else 'coins'
-
-        if raid_type not in ['coins', 'xp', 'items']:
-            bot.reply_to(message, "❌ Такого типу рейду немає. Обирай: coins, xp, items")
-            return
-
-        # Отримуємо дитину
-        children = get_children(user_id, chat_id)
-        child = None
-        for c in children:
-            if c['id'] == child_id:
-                child = c
-                break
-
-        if not child:
-            bot.reply_to(message, "❌ Такої дитини не знайшов. Глянь список: /children")
-            return
-
-        # Перевіряємо чи є активний рейд
-        active_raid = get_active_child_raid(child_id, chat_id)
-        if active_raid:
-            end_time = active_raid['end_time']
-            now = int(time.time())
-            if now < end_time:
-                time_left = end_time - now
-                minutes_left = int(time_left / 60)
-                bot.reply_to(message, f"⏰ **Дитина вже в рейді!**\n\nЗалишилося: {minutes_left} хв.\n\nОтримати нагороду: /childclaim {active_raid['id']}")
-                return
-
-        # Відправляємо в рейд
-        result = send_child_on_raid(child_id, user_id, chat_id, raid_type)
-
-        if not result:
-            bot.reply_to(message, "❌ Не вийшло відправити дитину в рейд. Спробуй ще раз.")
-            return
-
-        # Перевіряємо чи не повернуто помилку
-        if result.get('error') == 'cooldown':
-            cooldown_left = int(result.get('cooldown_left', 0) / 60)
-            bot.reply_to(message, f"⏰ **Зачекай!**\n\nЗ останнього рейду пройшло замало часу.\n\nЗалишилось: {cooldown_left} хв.")
-            return
-
-        if 'raid_time' not in result:
-            bot.reply_to(message, "❌ Рейд не створився. Перевір витривалість дитини.")
-            return
-
-        raid_time_minutes = int(result['raid_time'] / 60)
-        reward_type = {'coins': '💰 монет', 'xp': '⭐ XP', 'items': '🎁 предметів'}.get(raid_type, '💰 монет')
-        
-        # Застосовуємо бонус від дітей
-        bonuses = get_children_bonuses(user_id, chat_id)
-        bonus_mult = 1 + (bonuses.get('total_bonus', 0) / 100)
-        final_reward = int(result['reward'] * bonus_mult)
-
-        # Екрануємо ім'я дитини
-        child_name_safe = child['name'].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
-
-        text = f"""🗡️ **РЕЙД ВІДПРАВЛЕНО!**
-
-Дитина: {child_name_safe}
-Тип рейду: {raid_type.upper()}
-Очікувана нагорода: {final_reward} {reward_type}
-(Бонус: +{bonuses.get('total_bonus', 0):.1f}%)
-Час рейду: {raid_time_minutes} хв.
-
-**ID рейду:** `{result['raid_id']}`
-**Коли рейд закінчиться:**
-Введи /childclaim {result['raid_id']} і забирай нагороду."""
-
-        bot.reply_to(message, text, parse_mode="Markdown")
-
-    except ValueError:
-        bot.reply_to(message, "❌ Неправильний ID дитини. Глянь його в /children")
-    except Exception as e:
-        logger.error(f"❌ Помилка /childraid: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['childclaim'])
-def child_claim_cmd(message):
-    """Отримати нагороду за рейд"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        parts = message.text.split()
-
-        if len(parts) < 2:
-            bot.reply_to(message, """❌ **Використання:** /childclaim <ID рейду>
-
-**Перевірити активні рейди:**
-/children: покаже всіх дітей, а хто в рейді, матиме позначку
-
-**Приклад:** `/childclaim 123`""")
-            return
-
-        raid_id = int(parts[1])
-
-        # Отримуємо нагороду
-        result = claim_child_raid(raid_id, user_id, chat_id)
-
-        if not result:
-            bot.reply_to(message, "❌ Рейд не знайдено, або він не твій!")
-            return
-
-        if result.get('error'):
-            if 'ще не завершився' in result['error']:
-                end_time = result.get('end_time', 0)
-                now = int(time.time())
-                time_left = end_time - now
-                minutes_left = int(time_left / 60)
-                bot.reply_to(message, f"⏰ **Рейд ще не завершився!**\n\nЗалишилося: {minutes_left} хв.\n\nЗазирни пізніше.")
-                return
-            bot.reply_to(message, f"❌ Помилка: {result['error']}")
-            return
-
-        # Отримуємо нагороду
-        reward = result['reward']
-        raid_type = result['raid_type']
-        child_id = result['child_id']
-
-        # Застосовуємо бонус від дітей
-        bonuses = get_children_bonuses(user_id, chat_id)
-        bonus_mult = 1 + (bonuses.get('total_bonus', 0) / 100)
-        final_reward = int(reward * bonus_mult)
-
-        # Видаємо нагороду
-        if raid_type == 'coins':
-            add_coins(user_id, chat_id, final_reward)
-            reward_text = f"💰 {final_reward} монет"
-        elif raid_type == 'xp':
-            add_xp(user_id, chat_id, final_reward)
-            reward_text = f"⭐ {final_reward} XP"
-        elif raid_type == 'items':
-            # TODO: Реалізувати предмети
-            add_coins(user_id, chat_id, final_reward)
-            reward_text = f"💰 {final_reward} монет (предмети незабаром)"
-
-        # Отримуємо дитину
-        children = get_children(user_id, chat_id)
-        child = next((c for c in children if c['id'] == child_id), None)
-        child_name = child['name'].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`') if child else f"ID {child_id}"
-
-        bot.reply_to(message, f"""✅ **РЕЙД ЗАВЕРШЕНО!**
-
-Дитина: {child_name}
-Нагорода: {reward_text}
-Бонус: +{bonuses.get('total_bonus', 0):.1f}%
-
-Дитина тепер може знову відправитись в рейд!
-/childraid {child_id}""")
-
-    except ValueError:
-        bot.reply_to(message, "❌ Неправильний ID рейду.")
-    except Exception as e:
-        logger.error(f"❌ Помилка /childclaim: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['childstamina_upgrade'])
-def child_stamina_upgrade_cmd(message):
-    """Покращити витривалість дітей"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        # Отримуємо поточну витривалість
-        stamina = get_child_stamina(user_id, chat_id)
-        current_level = stamina['stamina_level']
-        
-        # Розрахунок вартості
-        upgrade_cost = int(100 * (2 ** (current_level - 1)))
-        new_max_time = min(120, (current_level + 1) * 5)
-        
-        # Перевірка балансу
-        currency = get_user_currency(user_id, chat_id)
-        if currency['coins'] < upgrade_cost:
-            bot.reply_to(message, f"""❌ **Недостатньо монет!**
-
-Вартість покращення: {upgrade_cost} монет
-У тебе: {currency['coins']} монет
-
-Заробляй більше в рейдах!""")
-            return
-        
-        # Списуємо монети
-        if spend_coins(user_id, chat_id, upgrade_cost) is None:  # одним запитом, без подвійного списання
-            bot.reply_to(message, "❌ Недостатньо монет!")
-            return
-        
-        # Покращуємо витривалість
-        result = upgrade_child_stamina(user_id, chat_id)
-        
-        if not result:
-            bot.reply_to(message, "❌ Не вийшло покращити витривалість. Спробуй ще раз.")
-            return
-        
-        bot.reply_to(message, f"""✅ **ВИТРИВАЛІСТЬ ПОКРАЩЕНО!**
-
-Рівень: {current_level} → {result['new_level']}
-Макс. час рейду: {min(120, current_level * 5)} → {new_max_time} хв
-Вартість: {upgrade_cost} монет
-
-Наступне покращення: {int(100 * (2 ** (result['new_level'] - 1)))} монет""")
-
-    except Exception as e:
-        logger.error(f"❌ Помилка /childstamina_upgrade: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['childduel'])
-def child_duel_cmd(message):
-    """Дуель дітей"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        parts = message.text.split()
-
-        if len(parts) < 2 or not message.reply_to_message:
-            bot.reply_to(message, """❌ **Використання:** /childduel <ID твоєї дитини>
-(У відповідь на повідомлення суперника з його дитиною)
-
-**Дуель дітей:**
-• Переможець отримує 50% ваги дитини суперника
-• Батьки отримують монети та XP
-• Кулдаун: 6 годин""")
-            return
-
-        my_child_id = int(parts[1])
-        opponent_id = message.reply_to_message.from_user.id
-
-        # Отримуємо свою дитину
-        my_children = get_children(user_id, chat_id)
-        my_child = None
-        for c in my_children:
-            if c['id'] == my_child_id:
-                my_child = c
-                break
-
-        if not my_child:
-            bot.reply_to(message, "❌ Такої дитини не знайшов. Глянь список: /children")
-            return
-
-        # Отримуємо дитину суперника
-        opponent_children = get_children(opponent_id, chat_id)
-        if not opponent_children:
-            bot.reply_to(message, "❌ У суперника немає дітей!")
-            return
-
-        # Беремо першу дитину суперника (або можна додати вибір)
-        opponent_child = opponent_children[0]
-
-        # Розраховуємо силу
-        my_power = get_child_power(my_child_id, chat_id)
-        opponent_power = get_child_power(opponent_child['id'], chat_id)
-
-        if not my_power or not opponent_power:
-            bot.reply_to(message, "❌ Не вийшло порахувати силу дітей. Кинь дуель ще раз.")
-            return
-
-        # Визначаємо переможця
-        my_roll = random.uniform(0.8, 1.2) * my_power['power']
-        opponent_roll = random.uniform(0.8, 1.2) * opponent_power['power']
-
-        if my_roll > opponent_roll:
-            winner = user_id
-            weight_gain = int(opponent_child['weight'] * 0.5)
-            coins_reward = 100
-            xp_reward = 50
-            # Екрануємо імена дітей
-            my_child_name = my_child['name'].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
-            opponent_child_name = opponent_child['name'].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
-            text = f"""🏆 **ПЕРЕМОГА!**
-
-Твоя дитина **{my_child_name}** перемогла!
-⚖️ +{weight_gain} кг до ваги
-💰 +{coins_reward} монет
-⭐ +{xp_reward} XP"""
-
-            # Оновлюємо вагу
-            from db import get_connection, add_coins, add_xp
-            conn = get_connection()
-            if conn:
-                cursor = conn.cursor()
-                cursor.execute('UPDATE children SET weight = %s WHERE id = %s', 
-                              (my_child['weight'] + weight_gain, my_child_id))
-                conn.commit()
-                cursor.close()
-                conn.close()
-            add_coins(user_id, chat_id, coins_reward)
-            add_xp(user_id, chat_id, xp_reward)
-
-        else:
-            # Екрануємо імена дітей
-            my_child_name = my_child['name'].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
-            opponent_child_name = opponent_child['name'].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
-            text = f"""💀 **ПОРАЗКА!**
-
-Твоя дитина **{my_child_name}** програла дитині **{opponent_child_name}**.
-Наступного разу пощастить!"""
-
-        bot.reply_to(message, text, parse_mode="Markdown")
-
-    except ValueError:
-        bot.reply_to(message, "❌ Неправильний ID дитини. Глянь його в /children")
-    except Exception as e:
-        logger.error(f"❌ Помилка /childduel: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['children'])
-def children_cmd(message):
-    """Показати дітей користувача"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        children_list = get_children(user_id, chat_id)
-        children_count = get_children_count(user_id, chat_id)
-
-        if not children_list:
-            bot.reply_to(message, "👶 У тебе ще немає дітей\\!\n\nЗаведи їх через /trachen або /breed\n\n📊 Ліміт: {}/10".format(children_count), parse_mode="MarkdownV2")
-            return
-
-        text = "👶 *Твої діти:* \\({}/10\\)\n\n".format(children_count)
-
-        for i, child in enumerate(children_list, 1):
-            born_date = time.strftime('%d.%m.%Y', time.localtime(child['born_at']))
-            # Екрануємо крапки в даті
-            born_date = born_date.replace('.', '\\.')
-
-            # Отримуємо гени дитини
-            child_genes = get_hryak_genes(child['user_id'], chat_id)
-            rarity_emoji = "⚪"
-            if child_genes:
-                rarity_emoji = GENE_RARITIES.get(child_genes.get('gene_rarity', 'C'), {}).get('color', '⚪')
-
-            # Перевіряємо чи є співвласником
-            ownership = ""
-            if child.get('co_owner_id'):
-                ownership = " 🤝 Спільно"
-            elif child.get('user_id') != user_id:
-                ownership = " 👥 Ви співвласник"
-
-            # Перевіряємо чи дитина в рейді
-            raid_status = ""
-            active_raid = get_active_child_raid(child['id'], chat_id)
-            if active_raid and not active_raid.get('claimed', True):
-                now = int(time.time())
-                if now < active_raid['end_time']:
-                    time_left = active_raid['end_time'] - now
-                    minutes_left = int(time_left / 60)
-                    raid_status = " 🗡️ В рейді \\({} хв\\)".format(minutes_left)
-                else:
-                    raid_status = " ✅ Можна забирати\\! \\(/childclaim {}\\)".format(active_raid['id'])
-
-            # Екрануємо спеціальні символи в тексті
-            child_name = escape_markdown(child['name'])
-            inherited_trait = escape_markdown(child['inherited_trait'] or 'Немає')
-
-            text += "{}\\. `{}` \\- *{}* {}{}{}\n".format(i, child['id'], child_name, rarity_emoji, ownership, raid_status)
-            text += "   ⚖️ Вага: {} кг\n".format(child['weight'])
-            text += "   🎂 Народжений: {}\n".format(born_date)
-            text += "   🧬 Особливість: {}\n\n".format(inherited_trait)
-
-        text += "\n*Команди:*\n"
-        text += "/childinfo \\<ID\\>: інформація\n"
-        text += "/renamechild \\<ID\\> \\<ім'я\\>: перейменувати\n"
-        text += "/sacrificechild \\<ID\\>: жертва\n"
-        text += "/childmarry \\<ID1\\> \\<ID2\\>: одружити\n"
-        text += "/childtrain \\<ID\\>: тренувати\n"
-        text += "/childraid \\<ID\\> \\[тип\\]: рейд\n"
-        text += "/childclaim \\<ID рейду\\>: отримати нагороду\n"
-        text += "/childstamina\\_upgrade: покращити витривалість\n"
-        text += "/genes: гени твого хряка\n\n"
-        text += "*Приклад:* `/childinfo 123`"
-
-        bot.reply_to(message, text, parse_mode="MarkdownV2")
-
-    except Exception as e:
-        logger.error(f"❌ Помилка /children: {e}", exc_info=True)
-        bot.reply_to(message, "❌ Помилка: {}".format(escape_markdown(str(e))), parse_mode="MarkdownV2")
-
-
-@bot.message_handler(commands=['childinfo'])
-def child_info_cmd(message):
-    """Інформація про дитину"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    try:
-        parts = message.text.split()
-
-        if len(parts) < 2:
-            bot.reply_to(message, "❌ Використання: /childinfo <ID дитини>\n\nДізнайся ID командою /children")
-            return
-
-        child_id = int(parts[1])
-        child = get_child(child_id, chat_id)
-
-        if not child:
-            bot.reply_to(message, "❌ Дитину не знайдено!")
-            return
-
-        # Перевіряємо чи це дитина користувача
-        if child['user_id'] != user_id:
-            bot.reply_to(message, "❌ Це не твоя дитина!")
-            return
-
-        born_date_raw = time.strftime('%d.%m.%Y %H:%M', time.localtime(child['born_at']))
-        born_date = escape_markdown(born_date_raw)
-
-        # Отримуємо гени дитини
-        child_genes = get_hryak_genes(child['user_id'], chat_id)
-        rarity_emoji = "⚪"
-        color_emoji = "🐷"
-
-        if child_genes:
-            rarity_emoji = GENE_RARITIES.get(child_genes.get('gene_rarity', 'C'), {}).get('color', '⚪')
-            color_emoji = COLOR_TYPES.get(child_genes.get('color_type', 'normal'), {}).get('emoji', '🐷')
-
-        # Екрануємо спеціальні символи
-        child_name = escape_markdown(child['name'])
-        inherited_trait = escape_markdown(child['inherited_trait'] or 'Немає')
-
-        weight_text = escape_markdown(str(child['weight']))
-        age_days = int((time.time() - child['born_at']) / 86400)
-        father_id = escape_markdown(str(child['father_user_id']))
-        mother_id = escape_markdown(str(child['mother_user_id']))
-
-        text = "👶 \\*ІНФОРМАЦІЯ ПРО ДИТИНУ\\* {rarity_emoji}\n\n".format(rarity_emoji=rarity_emoji)
-        text += "{color_emoji} \\*Ім'я:\\* {child_name}\n".format(color_emoji=color_emoji, child_name=child_name)
-        text += "⚖️ \\*Вага:\\* {weight} кг\n".format(weight=weight_text)
-        text += "🧬 \\*Особливість:\\* {trait}\n\n".format(trait=inherited_trait)
-        text += "\\*Батьки:\\*\n"
-        text += "👨 Батько: ID {fid}\n".format(fid=father_id)
-        text += "👩 Мати: ID {mid}\n\n".format(mid=mother_id)
-        text += "\\*Народжений:\\* {born}\n".format(born=born_date)
-        text += "\\*Вік:\\* {age} дн\\.\n".format(age=age_days)
-
-        if child_genes:
-            rarity_name = escape_markdown(GENE_RARITIES.get(child_genes.get('gene_rarity', 'C'), {}).get('name', 'Звичайний'))
-            color_name = escape_markdown(COLOR_TYPES.get(child_genes.get('color_type', 'normal'), {}).get('name', 'Звичайний'))
-            text += "\n\\*Гени:\\*\n"
-            text += "• Рідкість: {rarity} {emoji}\n".format(rarity=rarity_name, emoji=rarity_emoji)
-            text += "• Колір: {color} {emoji}\n".format(color=color_name, emoji=color_emoji)
-
-            if child_genes.get('bonus_type'):
-                bonus_name = escape_markdown(BONUS_TYPES.get(child_genes['bonus_type'], {}).get('name', 'Бонус'))
-                bonus_val = escape_markdown(str(child_genes['bonus_value']))
-                text += "• Бонус: \\+{val}% {name}\n".format(val=bonus_val, name=bonus_name)
-
-            mut_chance = escape_markdown("{:.1f}".format(child_genes.get('mutation_chance', 0.05) * 100))
-            text += "• Шанс мутації: {val}%\n".format(val=mut_chance)
-
-        child_id_text = escape_markdown(str(child_id))
-        text += "\n\\*Команди:\\*\n"
-        text += "/renamechild {id} \\<нове ім'я\\>: перейменувати\n".format(id=child_id_text)
-        text += "/sacrificechild {id}: принести в жертву \\(монети \\+ XP\\)".format(id=child_id_text)
-
-        bot.reply_to(message, text, parse_mode="MarkdownV2")
-
-    except ValueError:
-        bot.reply_to(message, "❌ Неправильний ID дитини. Глянь його в /children")
-    except Exception as e:
-        logger.error(f"❌ Помилка /childinfo: {e}", exc_info=True)
-        bot.reply_to(message, "❌ Помилка: {}".format(escape_markdown(str(e))), parse_mode="MarkdownV2")
-
-
-@bot.message_handler(commands=['renamechild'])
-def rename_child_cmd(message):
-    """Перейменувати дитину"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-    
-    try:
-        parts = message.text.split(maxsplit=2)
-        
-        if len(parts) < 3:
-            bot.reply_to(message, "❌ Використання: /renamechild <ID> <нове ім'я>")
-            return
-        
-        child_id = int(parts[1])
-        new_name = parts[2][:32]  # Макс 32 символи
-        
-        # Перевіряємо чи це дитина користувача
-        child = get_child(child_id, chat_id)
-        if not child or child['user_id'] != user_id:
-            bot.reply_to(message, "❌ Це не твоя дитина!")
-            return
-        
-        # Перейменовуємо
-        if rename_child(child_id, user_id, chat_id, new_name):
-            bot.reply_to(message, f"✅ Дитину перейменовано на **{new_name}**!", parse_mode="Markdown")
-        else:
-            bot.reply_to(message, "❌ Не вийшло перейменувати дитину. Спробуй ще раз.")
-    
-    except ValueError:
-        bot.reply_to(message, "❌ Неправильний ID дитини. Глянь його в /children")
-    except Exception as e:
-        logger.error(f"❌ Помилка /renamechild: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['childtop'])
-def child_top_cmd(message):
-    """Топ дітей за вагою"""
-    chat_id = message.chat.id
-
-    try:
-        children = get_top_children(chat_id, limit=10)
-
-        if not children:
-            bot.reply_to(message, "👶 ТОП ДІТЕЙ\n\nВ чаті ще немає дітей!")
-            return
-
-        text = "🏆 ТОП ДІТЕЙ ЗА ВАГОЮ\n\n"
-
-        for i, child in enumerate(children, 1):
-            medal = "🥇" if i == 1 else "🥈" if i == 2 else "🥉" if i == 3 else f"{i}."
-            
-            # Екрануємо спеціальні символи в імені
-            child_name = child['name'].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
-            
-            # Екрануємо спеціальні символи в особливості
-            trait_text = ""
-            if child['inherited_trait']:
-                trait = child['inherited_trait'].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
-                trait_text = f" ({trait})"
-            
-            # Обрізаємо імена батьків і екрануємо
-            father_name = child['father_name'][:15].replace('_', '\\_').replace('*', '\\*') if child.get('father_name') else "Unknown"
-            mother_name = child['mother_name'][:15].replace('_', '\\_').replace('*', '\\*') if child.get('mother_name') else "Unknown"
-            
-            text += f"{medal} {child_name} - {child['weight']} кг{trait_text}\n"
-            text += f"   Батьки: {father_name} + {mother_name}\n\n"
-
-        bot.reply_to(message, text)
-
-    except Exception as e:
-        logger.error(f"❌ Помилка /childtop: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['sacrificechild'])
-def sacrifice_child_cmd(message):
-    """Жертва дитини для бонусів"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-    
-    try:
-        parts = message.text.split()
-        
-        if len(parts) < 2:
-            bot.reply_to(message, "❌ Використання: /sacrificechild <ID дитини>")
-            return
-        
-        child_id = int(parts[1])
-        
-        # Перевіряємо чи це дитина користувача
-        child = get_child(child_id, chat_id)
-        if not child or child['user_id'] != user_id:
-            bot.reply_to(message, "❌ Це не твоя дитина!")
-            return
-        
-        # Жертвуємо
-        result = sacrifice_child(child_id, user_id, chat_id)
-        
-        if result:
-            add_coins(user_id, chat_id, result['coins'])
-            add_xp(user_id, chat_id, result['xp'])
-
-            # Екрануємо ім'я дитини
-            child_name_safe = child['name'].replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
-
-            bot.reply_to(message, f"""🔥 **ЖЕРТВА ПРИЙНЯТА!**
-
-Дитина **{child_name_safe}** пожертвована!
-
-💰 Отримано: +{result['coins']} монет
-⭐ Отримано: +{result['xp']} XP
-
-Вага дитини: {result['weight']} кг""", parse_mode="Markdown")
-        else:
-            bot.reply_to(message, "❌ Жертва не вдалася. Спробуй ще раз.")
-    
-    except ValueError:
-        bot.reply_to(message, "❌ Неправильний ID дитини. Глянь його в /children")
-    except Exception as e:
-        logger.error(f"❌ Помилка /sacrificechild: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['pregnancies'])
-def pregnancies_cmd(message):
-    """Показати вагітності в чаті"""
-    chat_id = message.chat.id
-    
-    try:
-        pregnancies_list = get_all_pregnancies(chat_id)
-        
-        if not pregnancies_list:
-            bot.reply_to(message, "🤰 У чаті зараз жодного вагітного хряка!")
-            return
-        
-        text = "🤰 **Вагітні хряки:**\n\n"
-        now = int(time.time())
-        
-        for i, preg in enumerate(pregnancies_list, 1):
-            time_left = preg['due_date'] - now
-            if time_left > 0:
-                minutes_left = int(time_left / 60)
-                hours_left = int(minutes_left / 60)
-                mins = minutes_left % 60
-                time_str = f"{hours_left} год {mins} хв" if hours_left > 0 else f"{mins} хв"
-            else:
-                time_str = "Готовий до пологів!"
-            
-            text += f"{i}. 🐷 {preg['mother_hryak_name']}\n"
-            text += f"   👨 Батько: {preg['father_hryak_name']}\n"
-            text += f"   👶 Дітей: {preg['children_count']}\n"
-            text += f"   ⏳ Час до пологів: {time_str}\n\n"
-        
-        bot.reply_to(message, text, parse_mode="Markdown")
-        
-    except Exception as e:
-        logger.error(f"❌ Помилка /pregnancies: {e}", exc_info=True)
-        bot.reply_to(message, f"❌ Помилка: {e}")
-
-
-@bot.message_handler(commands=['claimchildren'])
-def claim_children_cmd(message):
-    """Забрати дітей після пологів"""
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-    
-    try:
-        pregnancy = get_pregnancy(user_id, chat_id)
-        
-        if not pregnancy:
-            bot.reply_to(message, "❌ У тебе немає активної вагітності!")
-            return
-        
-        if pregnancy.get('claimed', False):
-            bot.reply_to(message, "❌ Ти вже забрав дітей!")
-            return
-        
-        now = int(time.time())
-        if now < pregnancy['due_date']:
-            time_left = int((pregnancy['due_date'] - now) / 60)
-            bot.reply_to(message, f"⏳ Ще рано! До пологів залишилось {time_left} хвилин.")
-            return
-        
-        # Народжуємо дітей
-        hryak = get_hryak(user_id, chat_id)
-        if not hryak:
-            bot.reply_to(message, "❌ У тебе немає хряка!")
-            return
-        
-        father_hryak = get_hryak(pregnancy['father_user_id'], chat_id)
-        father_name = father_hryak['name'] if father_hryak else "Невідомий"
-
-        children_names = []
-        for i in range(pregnancy['children_count']):
-            # Генеруємо ім'я дитини
-            child_name = f"{hryak['name'][:3]}-{father_name[:3]}-{i+1}"
-            # Екрануємо спеціальні символи
-            child_name = child_name.replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
-            # Вага дитини (середнє між батьками + рандом)
-            father_weight = father_hryak['weight'] if father_hryak else 10
-            child_weight = max(1, int((hryak['weight'] + father_weight) / 2) + random.randint(-5, 5))
-
-            # Спадкова ознака
-            traits = ['Швидкий', 'Сильний', 'Розумний', 'Хитрий', 'Великий', 'Малий']
-            inherited_trait = random.choice(traits) if random.random() < 0.3 else ''
-
-            # Додаємо дитину
-            add_child(
-                user_id, chat_id,
-                pregnancy['father_user_id'], user_id,
-                child_name, child_weight, inherited_trait
-            )
-            children_names.append(child_name)
-        
-        # Позначаємо вагітність як виконану
-        claim_pregnancy(pregnancy['id'])
-        
-        # Нагорода за дітей
-        reward_coins = pregnancy['children_count'] * 50
-        reward_xp = pregnancy['children_count'] * 25
-        add_coins(user_id, chat_id, reward_coins)
-        add_xp(user_id, chat_id, reward_xp)
-        
-        text = f"""🎉 **Пологи відбулися!**
-
-🐷 {hryak['name']} народив {pregnancy['children_count']} дітей:
-{', '.join(children_names)}
-
-💰 Нагорода: +{reward_coins} монет, +{reward_xp} XP
-
-Глянь на них: /children"""
-        
-        bot.reply_to(message, text, parse_mode="Markdown")
-        
-    except Exception as e:
-        logger.error(f"❌ Помилка /claimchildren: {e}", exc_info=True)
         bot.reply_to(message, f"❌ Помилка: {e}")
 
 
@@ -11790,13 +9876,13 @@ def genetics_menu_cmd(message):
 
 Основні команди:
 /genes: гени твого хряка
-/breed: схрещування (100💰)
-/children: діти
-/childinfo ID: інфо дитини
+/trachen: спарювання, малий як пощастить
+/breed: схрещування, малий напевно (100💰)
+/children: виводок, усе кнопками
 
-Бонуси дітей:
-/childbonus: бонуси від дітей
-/childraid ID: рейд
+Малі:
+/childraid: увесь виводок у рейд
+/childbonus: скільки вони приносять
 /childduel ID: дуель
 /childtrain ID: тренування (50💰)
 
@@ -12403,7 +10489,9 @@ def boss_attack_callback(call):
             pass
 
 
-SMOKE_BUTTONS = ['startgrow', 'nb:feed', 'nb:guide', 'nb:lang', 'langmenu', 'setlang_uk', 'helpsec_main', 'en:111:1', 'en:111:5', 'enall:111', 'enno:111', 'buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive'] + newyear_night.SMOKE_BUTTONS
+SMOKE_BUTTONS = ['startgrow', 'nb:feed', 'nb:guide', 'nb:lang', 'langmenu', 'setlang_uk', 'helpsec_main', 'en:111:1', 'en:111:5', 'enall:111', 'enno:111', 'buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive'] + newyear_night.SMOKE_BUTTONS + [
+    'barn:show', 'barn:give:50', 'barn:eat', 'tr:menu:111', 'tr:go:111:garden', 'tr:c:1:a', 'kid:list:111',
+    'kid:raid:111:coins', 'kid:card:111:1', 'duel_rules', 'duel_start', 'duel_accept_111', 'team1_1', 'tduel_1_1']
 
 
 # ============================================
@@ -13412,8 +11500,11 @@ try:
         types.BotCommand("hryaketop", "Топ хряків чату"),
         types.BotCommand("globaltop", "Глобальний топ хряків"),
         types.BotCommand("achievements", "Досягнення"),
+        types.BotCommand("now", "Що хряк може зробити просто зараз"),
+        types.BotCommand("trip", "Мандри хряка"),
+        types.BotCommand("barn", "Спільний хлів чату"),
         types.BotCommand("duel", "Дуель хряків"),
-        types.BotCommand("duelteambattle", "Командна дуель"),
+        types.BotCommand("duelteambattle", "Стінка на стінку, 2 на 2 або 3 на 3"),
         types.BotCommand("mystats", "Моя статистика"),
         types.BotCommand("balance", "Баланс монет і XP"),
         types.BotCommand("daily", "Щоденний бонус"),
@@ -13443,15 +11534,12 @@ try:
         types.BotCommand("tournament", "Турніри"),
         types.BotCommand("trachen", "Трахензебітен (спарювання)"),
         types.BotCommand("pregnancies", "Вагітні хряки"),
-        types.BotCommand("claimchildren", "Забрати дітей після пологів"),
         types.BotCommand("breed", "Схрестити хряків"),
         types.BotCommand("genes", "Гени хряка"),
         types.BotCommand("children", "Мої діти"),
-        types.BotCommand("childinfo", "Інформація про дитину"),
         types.BotCommand("childtrain", "Тренувати дитину"),
         types.BotCommand("childduel", "Дуель дитини"),
-        types.BotCommand("childraid", "Відправити дитину в рейд"),
-        types.BotCommand("childclaim", "Нагорода за рейд"),
+        types.BotCommand("childraid", "Весь виводок у рейд"),
         types.BotCommand("childmarry", "Одружити дітей"),
         types.BotCommand("childbonus", "Бонуси від дітей"),
         types.BotCommand("childtop", "Топ дітей"),
@@ -13752,6 +11840,24 @@ stars_shop.setup(bot, flask_app, webapp_user_id, ADMIN_ID,
 # 🎉 Ігри на кілька людей: /bomb (гнойова бомба) і /rat (щур у хліві)
 import party_games
 party_games.setup(bot)
+
+
+def _after_duel_win(user_id, chat_id):
+    """Перемога в дуелі: квест дня, тижнева мета й сезонні івенти. Повертає рядки під результат."""
+    lines = quest_event(user_id, chat_id, 'win_2_duels')
+    for event in ('easter', 'christmas'):
+        add_event_progress(user_id, chat_id, event, 1)
+        check_event_random_drop(user_id, chat_id, event, 'дуелі хряків')
+    return lines
+
+
+# 🏚 /barn, 🚶 /trip, 🥊 /duel, 👶 /children, ⏰ /now
+barn.setup(bot, get_hryak)
+trips.setup(bot, get_hryak, on_trip=lambda user_id, chat_id: quest_event(user_id, chat_id, 'trip_go'))
+duels.setup(bot, get_hryak, reply_target, _after_duel_win)
+kids.setup(bot, get_hryak, add_xp)
+idle.setup(bot, get_hryak, feed_cd_of)
+farm.JOBS.append(farm.flush_usage)
 
 
 @flask_app.route('/api/webapp/user', methods=['GET'])
@@ -15069,6 +13175,19 @@ def economy_cmd(message):
         bot.reply_to(message, "❌ Не вдалося зібрати звіт.")
 
 
+@bot.message_handler(commands=['usage'])
+def usage_cmd(message):
+    """Для адміна бота: які команди й кнопки натискали за тиждень (без імен)."""
+    if not is_admin(message.from_user.id):
+        bot.reply_to(message, "❌ Лише для адміна бота.")
+        return
+    rows = farm.usage_report(7)
+    if not rows:
+        bot.reply_to(message, "📊 Поки порожньо: лічильник щойно почав рахувати.")
+        return
+    bot.reply_to(message, "📊 Що натискали за 7 днів:\n\n" + "\n".join(f"{no_translate(name)}: {n}" for name, n in rows))
+
+
 @bot.message_handler(commands=['admin_stats'])
 def admin_stats(message):
     """Статистика бота"""
@@ -15570,6 +13689,8 @@ def run_bot_with_retry():
     # 📣 Пост про свіже оновлення в усі групи (раз на оновлення, див. update_posts.py)
     update_posts.start(bot)
     newyear_night.start(bot)  # 🎆 пости новорічної ночі рівно за часом
+    farm.install_counter(bot)
+    farm.start()  # 🧰 мандри, пологи, рейди малих, прострочені дуелі, лічильник команд
     # 🎉 Ігри чату, які обірвались перезапуском, тривають далі
     try:
         party_games.resume()
@@ -16059,7 +14180,7 @@ def query_duel(inline_query):
             description='Натисни, щоб викликати на дуель!',
             input_message_content=types.InputTextMessageContent(
                 f'🥊 **ВИКЛИК НА ДУЕЛЬ!**\n\n'
-                f'🐗 {hryak["name"]} ({hryak["weight"]} кг) хоче битися!\nХто наважиться?\n\n⚔️ На кону 10-50% маси того, хто програє.',
+                f'🐗 {hryak["name"]} ({hryak["weight"]} кг) хоче битися!\nХто наважиться?\n\n⚔️ На кону 10-30% ваги легшого. Битися: /duel у групі.',
                 parse_mode="Markdown"
             ),
             reply_markup=markup
