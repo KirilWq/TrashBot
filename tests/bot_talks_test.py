@@ -56,6 +56,17 @@ time.sleep = lambda s: None if threading.current_thread() is threading.main_thre
 errors = []
 
 
+def crash(*exc):
+    """Без цього бот у фоні тримав би тест, що впав, до самого таймауту."""
+    import traceback
+    traceback.print_exception(*exc)
+    sys.stderr.flush()
+    os._exit(1)
+
+
+sys.excepthook = crash
+
+
 class Cap(logging.Handler):
     def emit(self, r):
         LOG.append(r.getMessage())
