@@ -1,7 +1,7 @@
 """Хлів, мандри, дуелі з ударами, малі, /now і лічильник команд. Справжня база (DATABASE_URL), фальшивий бот.
 
 Run: DATABASE_URL=postgresql://... python tests/farm_test.py ."""
-import os, sys, re, time, itertools, random, threading
+import html, os, sys, re, time, itertools, random, threading
 from types import SimpleNamespace as NS
 sys.path.insert(0, os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.'))
 import db
@@ -408,7 +408,8 @@ check(seen == [1], 'одна зламана справа не зупиняє р�
 CYR = re.compile('[А-Яа-яІіЇїЄєҐґ]')
 UKR = re.compile('[ІіЇїЄєҐґ]')
 def strip_names(t):
-    t = re.sub(r'Кабан_\d+ &lt;b&gt;', '', t)
+    t = html.unescape(t)   # П'ятачок у повідомленні лежить як П&#x27;ятачок
+    t = re.sub(r'Кабан_\d+ <b>', '', t)
     for n in kids.NAMES: t = t.replace(n, '')
     return t
 bad = {}
