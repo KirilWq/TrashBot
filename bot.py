@@ -4110,6 +4110,7 @@ HELP_SECTIONS = [
         ('valentine', "Валентинка людині (у лютому дає сердечка)"), ('quizparty', "Вікторина на весь чат"),
         ('race', "Перегони хряків за енергетики"), ('season', "Сезон чату: місячний рейтинг"),
         ('addphrase', "Додати свою фразу (схвалює адмін)"),
+        ('promises', "Твої обіцянки, які бот запам'ятав"),
     ]),
     ('chat', "📊 Чат і адміни", [
         ('recap', "Підсумки чату картинкою"),
@@ -12403,7 +12404,7 @@ def boss_attack_callback(call):
             pass
 
 
-SMOKE_BUTTONS = ['startgrow', 'nb:feed', 'nb:guide', 'nb:lang', 'langmenu', 'setlang_uk', 'helpsec_main', 'en:111:1', 'en:111:5', 'enall:111', 'enno:111', 'buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive'] + newyear_night.SMOKE_BUTTONS
+SMOKE_BUTTONS = ['startgrow', 'nb:feed', 'nb:guide', 'nb:lang', 'langmenu', 'setlang_uk', 'helpsec_main', 'en:111:1', 'en:111:5', 'enall:111', 'enno:111', 'buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive'] + ['chatset:promises', 'chatset:chronicle', 'chatset:ai', 'chatset:butt'] * 2 + newyear_night.SMOKE_BUTTONS
 
 
 # ============================================
@@ -12413,16 +12414,38 @@ SMOKE_BUTTONS = ['startgrow', 'nb:feed', 'nb:guide', 'nb:lang', 'langmenu', 'set
 CHAT_SETTINGS = (
     ('autoposts', "📣 Повідомлення бота в чат (бос, свята)"),
     ('offensive', "🌶 Образливі розваги (/pidor, /roast, /insult...)"),
+    ('promises', "🤞 Пам'ять на обіцянки"),
+    ('chronicle', "📰 Хроніка свинарника о 20:30"),
+    ('ai', "🐷 Відповіді хряка через ШІ"),
+    ('butt', "👂 Хряк влазить у розмову (ШІ)"),
 )
+_AI_SETTINGS = ('ai', 'butt')   # без ключа ШІ ці вимикачі нічого не роблять, тож і не показуємо
+_BUTT_WARNING = ("👂 Увімкнено. Кілька разів на день кілька останніх повідомлень чату йтимуть у Google без імен, "
+                 "щоб хряк мав що сказати. Google може їх читати.")
+
+
+def _deaf(chat_id):
+    """Telegram не дає боту звичайних повідомлень групи, поки він не адмін і privacy mode увімкнено."""
+    try:
+        me = bot.get_me()
+        if getattr(me, 'can_read_all_group_messages', None):
+            return False
+        return bot.get_chat_member(chat_id, me.id).status not in ('administrator', 'creator')
+    except Exception:
+        return False
 
 
 def settings_view(chat_id):
     lines = ["⚙️ Налаштування чату\n"]
     kb = types.InlineKeyboardMarkup()
     for key, label in CHAT_SETTINGS:
-        on = _db.chat_setting(chat_id, key)
+        if key in _AI_SETTINGS and not pig_ai.ready():
+            continue
+        on = chat_talk.enabled(chat_id, key)
         lines.append(f"{'✅' if on else '🚫'} {label}")
         kb.add(types.InlineKeyboardButton(f"{'✅' if on else '🚫'} {label}", callback_data=f"chatset:{key}"))
+    if _deaf(chat_id):
+        lines.append("\n🙉 Зараз я чую лише команди й відповіді мені. Щоб помічати обіцянки, мені треба бути адміном чату.")
     lines.append("\nЗмінювати може лише адмін чату. Натисни кнопку, щоб увімкнути або вимкнути.")
     return "\n".join(lines), kb
 
@@ -12451,9 +12474,13 @@ def settings_callback(call):
         if call.message.chat.type in ('group', 'supergroup') and not is_group_admin(chat_id, call.from_user.id):
             bot.answer_callback_query(call.id, "⛔ Змінювати налаштування може лише адмін чату.", show_alert=True)
             return
-        _db.set_chat_setting(chat_id, key, not _db.chat_setting(chat_id, key))
+        on = not chat_talk.enabled(chat_id, key)
+        _db.set_chat_setting(chat_id, key, on)
         text, kb = settings_view(chat_id)
-        bot.answer_callback_query(call.id, "✅ Збережено")
+        if key == 'butt' and on:
+            bot.answer_callback_query(call.id, _BUTT_WARNING, show_alert=True)
+        else:
+            bot.answer_callback_query(call.id, "✅ Збережено")
         bot.edit_message_text(text, chat_id, call.message.message_id, reply_markup=kb)
     except Exception as e:
         logger.error(f"❌ settings_callback: {e}", exc_info=True)
@@ -13328,6 +13355,7 @@ def spam_handler(message):
 
     # Перевіряємо чи не адмін
     if is_chat_admin(chat_id, user_id):
+        talk_back(message)
         return
 
     # Перевіряємо на спам
@@ -13367,6 +13395,16 @@ def spam_handler(message):
     # Квест «Балакун» (50 повідомлень): нагорода приходить сама, коротким рядком
     if chat_id < 0:
         quest_event_notify(message, user_id, chat_id, 'chat_active')
+    talk_back(message)
+
+
+def talk_back(message):
+    """🐽 Бот слухає звичайні повідомлення: обіцянки, звертання до нього, розмова (promises.py, pig_ai.py)."""
+    try:
+        if not promises.hear(message):
+            pig_ai.hear(message)
+    except Exception as e:
+        logger.error(f"❌ talk_back: {e}", exc_info=True)
 
 
 logger.info("=" * 50)
@@ -13752,6 +13790,15 @@ stars_shop.setup(bot, flask_app, webapp_user_id, ADMIN_ID,
 # 🎉 Ігри на кілька людей: /bomb (гнойова бомба) і /rat (щур у хліві)
 import party_games
 party_games.setup(bot)
+
+# 🐽 Бот сам говорить у чаті: обіцянки, відповіді через ШІ, хроніка свинарника
+import chat_talk
+import promises
+import pig_ai
+import chronicle
+promises.setup(bot)
+pig_ai.setup(bot)
+chronicle.setup(bot)
 
 
 @flask_app.route('/api/webapp/user', methods=['GET'])
@@ -15570,6 +15617,7 @@ def run_bot_with_retry():
     # 📣 Пост про свіже оновлення в усі групи (раз на оновлення, див. update_posts.py)
     update_posts.start(bot)
     newyear_night.start(bot)  # 🎆 пости новорічної ночі рівно за часом
+    chat_talk.start([promises.tick, chronicle.tick])  # 🐽 питання про обіцянки, хроніка о 20:30
     # 🎉 Ігри чату, які обірвались перезапуском, тривають далі
     try:
         party_games.resume()

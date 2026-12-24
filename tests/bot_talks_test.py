@@ -1,0 +1,427 @@
+"""Бот сам говорить у чаті: обіцянки, відповіді через ШІ, встрявання в розмову, хроніка, вимикачі, переклади.
+Справжня база (DATABASE_URL), фальшиві Telegram і Gemini.
+
+Run: DATABASE_URL=postgresql://... python tests/bot_talks_test.py ."""
+import os, sys, re, json, time, itertools, threading, logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
+sys.path.insert(0, os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.'))
+os.environ.setdefault('BOT_TOKEN', '123456:FAKE')
+os.environ.setdefault('PORT', '18083')
+os.environ.pop('GEMINI_API_KEY', None)
+import telebot
+from telebot import apihelper
+
+_mid = itertools.count(5000)
+CALLS = []
+BOTU = {"id": 999, "is_bot": True, "first_name": "TB", "username": "trash_bot"}
+ADMINS = {701}          # адмін чату: його повідомлення раніше взагалі не доходили далі перевірки
+GONE = set()            # номери видалених повідомлень
+STATUS = ['administrator']
+
+
+def user(uid):
+    return {"id": uid, "is_bot": False, "first_name": f"Ім{uid}", "username": f"talk_{uid}"}
+
+
+def chat(cid):
+    return {"id": cid, "type": "private" if cid > 0 else "supergroup", "title": "Т", "first_name": "A"}
+
+
+class R:
+    def __init__(s, res=None, err=None):
+        s.status_code, s.reason = (400 if err else 200), 'x'
+        s._j = {"ok": False, "error_code": 400, "description": err} if err else {"ok": True, "result": res}
+        s.text = json.dumps(s._j)
+    def json(s): return s._j
+
+
+def sender(method, url, params=None, files=None, **kw):
+    m, p = url.rsplit('/', 1)[-1], dict(params or {})
+    CALLS.append((m, p))
+    cid = int(p.get('chat_id', -100) or -100)
+    if m == 'getMe': return R(BOTU)
+    if m == 'getChat': return R(chat(cid))
+    if m == 'getChatMember': return R({"user": BOTU, "status": STATUS[0]})
+    if m == 'getChatAdministrators': return R([{"user": user(u), "status": "creator"} for u in ADMINS])
+    if m.startswith('send') and int(p.get('reply_to_message_id') or 0) in GONE:
+        return R(err='Bad Request: message to be replied not found')
+    if m.startswith('send') and m != 'sendChatAction' or m.startswith('edit'):
+        return R({"message_id": next(_mid), "date": int(time.time()), "chat": chat(cid), "from": BOTU, "text": "x"})
+    return R(True)
+
+
+apihelper.CUSTOM_REQUEST_SENDER = sender
+_real_sleep = time.sleep
+time.sleep = lambda s: None if threading.current_thread() is threading.main_thread() else _real_sleep(s)
+errors = []
+
+
+class Cap(logging.Handler):
+    def emit(self, r):
+        LOG.append(r.getMessage())
+        if r.levelno >= logging.ERROR: errors.append(r.getMessage()[:300])
+
+
+LOG = []
+logging.getLogger().addHandler(Cap())
+import bot as B
+import db as D
+import i18n
+import chat_talk as T, promise_words as W, promises as P, pig_ai as A, chronicle as H, update_posts as UP
+B.bot.threaded = False
+errors.clear()
+fails = []
+
+
+def check(cond, what):
+    print(('OK   ' if cond else 'FAIL ') + what, flush=True)
+    if not cond: fails.append(what)
+
+
+upd = itertools.count(1)
+
+
+def process(d):
+    d['update_id'] = next(upd)
+    B.bot.process_new_updates([telebot.types.Update.de_json(d)])
+
+
+def say(text, cid, uid, reply_to=None, reply_text='x', **extra):
+    mid = next(_mid)
+    msg = {"message_id": mid, "date": int(time.time()), "chat": chat(cid), "from": user(uid), "text": text, **extra}
+    if text.startswith('/'):
+        msg['entities'] = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
+    if reply_to:
+        msg['reply_to_message'] = {"message_id": reply_to, "date": 1, "chat": chat(cid), "from": BOTU, "text": reply_text}
+    process({"message": msg})
+    return mid
+
+
+def press(data, cid, uid, text='x', mid=77):
+    n = len(CALLS)
+    process({"callback_query": {"id": str(next(_mid)), "from": user(uid), "chat_instance": "1", "data": data,
+                                "message": {"message_id": mid, "date": 1, "chat": chat(cid), "from": BOTU, "text": text}}})
+    return next((c[1].get('text') or '' for c in CALLS[n:] if c[0] == 'answerCallbackQuery'), None)
+
+
+def since(n, *methods):
+    return [c[1] for c in CALLS[n:] if c[0] in methods]
+
+
+def wait(cond, sec=5):
+    end = time.time() + sec
+    while time.time() < end:
+        if cond(): return True
+        _real_sleep(0.02)
+    return False
+
+
+def rows(cid):
+    return D._q('SELECT id, user_id, topic, due_at, asked_at, asked_msg, postponed FROM promises WHERE chat_id = %s ORDER BY id', (cid,), fetch='all') or []
+
+
+KYIV = ZoneInfo('Europe/Kiev')
+def at(*a): return datetime(*a, tzinfo=KYIV)
+
+
+CH = [-70001, -70002, -70003, -70004, -70005, -70006, -70007]
+P._tables(); A._tables(); H._tables(); T.init_tables(); UP.init_tables()
+for c in CH:
+    for t in ('promises', 'promise_score', 'talk_days', 'chat_settings', 'cooldowns', 'chronicle_marks', 'hryaky', 'user_stats', 'bot_chats'):
+        D._q(f'DELETE FROM {t} WHERE chat_id = %s', (c,))
+D._q('DELETE FROM ai_usage')
+D._q('DELETE FROM user_languages WHERE user_id BETWEEN 700 AND 799')
+
+# ---------------- що є обіцянкою, а що ні ----------------
+THU = at(2026, 12, 24, 14, 0)
+YES = {
+    "завтра точно в зал": ('gym', '25.12 20'), "Завтра піду в зал": ('gym', '25.12 20'), "завтра в зал": ('gym', '25.12 20'),
+    "завтра, чесно, піду в зал": ('gym', '25.12 20'), "Обіцяю, завтра встану о 7": ('sleep', '25.12 10'),
+    "з понеділка кидаю курити": ('quit', '28.12 20'), "сьогодні ввечері приберу в хаті": ('clean', '25.12 11'),
+    "в п’ятницю здам курсову": ('study', '25.12 20'), "в пятницу сдам курсовую": ('study', '25.12 20'),
+    "завтра буду прибирати": ('clean', '25.12 20'), "обіцяю більше не пити": ('hold', '26.12 20'),
+    "Обіцяю кинути курити": ('quit', '26.12 20'), "завтра верну долг": ('debt', '25.12 20'),
+    "на вихідних поїду до бабусі": ('any', '27.12 20'), "I'll go to the gym tomorrow": ('gym', '25.12 20'),
+    "i promise to clean the kitchen tomorrow": ('clean', '25.12 20'), "післязавтра допишу звіт": ('work', '26.12 20'),
+    "завтра о 18:00 буду тренуватись": ('gym', '25.12 20'), "сьогодні ляжу раніше": ('sleep', '25.12 11'),
+    "з нового року почну бігати": ('gym', '03.01 20'), "через 3 дні віддам гроші": ('debt', '27.12 20'),
+    "Завтра точно сяду за курсову!": ('study', '25.12 20'), "блін. завтра зроблю домашку": ('study', '25.12 20'),
+}
+NO = ["завтра дощ", "завтра контрольна", "завтра піду в зал?", "хто завтра в зал", "може завтра піду в зал", "він завтра піде в зал",
+      "ти завтра в зал йдеш", "завтра не піду в зал", "якщо завтра буде сонце, піду гуляти", "завтра йду до лікаря", "завтра на фронт піду",
+      "завтра помру від сорому", "клянусь, я бачив хряка", "він сказав завтра піду", "казав «завтра піду в зал»", "завтра буде весело",
+      "вчора був у залі", "завтра дощ, я йду спати", "піду в зал", "треба завтра в зал сходити", "завтра хочу в зал", "завтра похорон, поїду",
+      "завтра точно екзамен", "I might go tomorrow", "завтра повішусь", "завтра буду вдома", "погоду на завтра глянь", "x" * 300]
+bad = []
+for s, (topic, when) in YES.items():
+    r = W.parse(s, THU)
+    if not r or r[0] != topic or f'{r[1]:%d.%m %H}' != when: bad.append((s, r and (r[0], f'{r[1]:%d.%m %H}')))
+check(not bad, f'{len(YES)} обіцянок упізнано {bad or ""}')
+bad = [s for s in NO if W.parse(s, THU)]
+check(not bad, f'{len(NO)} звичайних фраз не зачеплено {bad or ""}')
+check(f"{W.parse('завтра в зал', at(2026, 12, 25, 1, 30))[1]:%d.%m}" == '25.12', 'о пів на другу ночі «завтра» це вже сьогодні')
+bad = []
+for h in range(24):
+    for s in YES:
+        r = W.parse(s, at(2026, 12, 24, h, 30), jitter=25)
+        if not r or not (10 <= r[1].hour < 22) or r[1] < at(2026, 12, 24, h, 30): bad.append((h, s, r))
+check(not bad, f'питання завжди вдень і в майбутньому {bad[:3] or ""}')
+check([W.answer(x) for x in ('так', 'та да', 'ні', 'не вийшло', 'ще ні', 'питай завтра', 'а тобі яке діло', 'так?')]
+      == ['y', 'y', 'n', 'n', 'l', 'l', None, None], 'відповіді словами')
+
+# ---------------- шлях обіцянки ----------------
+C = CH[0]
+n = len(CALLS)
+mid = say("завтра точно в зал", C, 701)
+check(len(rows(C)) == 1, 'обіцянку адміна чату почуто')
+check([json.loads(p['reaction'])[0]['emoji'] for p in since(n, 'setMessageReaction')] == ['✍'] and not since(n, 'sendMessage'),
+      'під нею реакція ✍, без зайвих повідомлень')
+say("завтра зроблю домашку", C, 701)
+check(len(rows(C)) == 1, 'друга обіцянка на той самий день не рахується')
+say("завтра зроблю домашку", C, 702, forward_date=1)
+say("завтра зроблю домашку", C, 702, via_bot=BOTU)
+check(len(rows(C)) == 1, 'переслане й надіслане через ботів не рахується')
+say("завтра зроблю домашку", 702, 702)
+check(not rows(702), 'у приваті обіцянок не слухає')
+cols = {r[0] for r in D._q("SELECT column_name FROM information_schema.columns WHERE table_name = 'promises'", fetch='all')}
+check(not cols & {'text', 'name', 'username'}, 'ні тексту, ні імені в базі нема')
+pid, _u, topic, due, *_ = rows(C)[0]
+due = int(due)
+n = len(CALLS)
+P.tick(due - 60)
+check(not since(n, 'sendMessage'), 'раніше часу не питає')
+P.tick(due + 60)
+q = since(n, 'sendMessage')
+check(len(q) == 1 and int(q[0]['reply_to_message_id']) == mid and q[0]['text'] in P.QUESTIONS['gym'], 'питає відповіддю на саму обіцянку')
+P.tick(due + 120)
+check(len(since(n, 'sendMessage')) == 1, 'двічі не питає')
+check('чужа' in press(f'prm_y_{pid}', C, 702), 'чужу обіцянку не закрити')
+n = len(CALLS)
+press(f'prm_l_{pid}', C, 701, text='питання')
+r = rows(C)[0]
+check(r[4] is None and r[6] == 1 and P.LATER in since(n, 'editMessageText')[0]['text'], '«Спитай завтра» переносить')
+D._q('UPDATE promises SET due_at = %s, first_due = %s WHERE id = %s', (due + 86400, due + 86400, pid))
+P.tick(due + 86400 + 60)
+asked = int(rows(C)[0][5])
+n = len(CALLS)
+say("так", C, 702, reply_to=asked)
+check(len(rows(C)) == 1, 'чуже «так» не рахується')
+say("так", C, 701, reply_to=asked)
+check(not rows(C) and since(n, 'sendMessage')[-1]['text'].split('\n')[0] in P.KEPT, '«так» словами закриває обіцянку')
+check(press(f'prm_y_{pid}', C, 701) == P.CLOSED, 'після закриття кнопка каже, що вже все')
+P.add(C, 701, 1, 'any', due); D._q('UPDATE promises SET asked_at = 1 WHERE chat_id = %s', (C,))
+n = len(CALLS)
+press(f"prm_n_{rows(C)[0][0]}", C, 701, text='питання')
+check('Дотримано обіцянок: 1/2' in since(n, 'editMessageText')[0]['text'], 'рахунок 1/2')
+
+# видалена обіцянка, денна межа, ніч, вимикач, забування
+C = CH[1]
+noon = int(at(2027, 2, 2, 12, 0).timestamp())
+P.add(C, 703, 4001, 'any', noon); GONE.add(4001)
+P.tick(noon + 1)
+check(not rows(C), 'обіцянку видалили, і бот про неї забув')
+D._q('DELETE FROM talk_days WHERE chat_id = %s', (C,))
+for i in range(5):
+    P.add(C, 710 + i, 4100 + i, 'any', noon)
+n = len(CALLS)
+P.tick(noon + 5)
+check(len(since(n, 'sendMessage')) == 1, 'не сипле питаннями підряд')
+for k in range(1, 10):
+    P.tick(noon + k * 3700)
+check(len(since(n, 'sendMessage')) == T.PER_DAY, f'не більше {T.PER_DAY} за день')
+n = len(CALLS)
+P.tick(int(at(2027, 2, 3, 3, 0).timestamp()))
+check(not since(n, 'sendMessage'), 'вночі мовчить')
+P.tick(noon + 5 * 86400)
+check(not rows(C), 'старі рядки прибрано')
+check(not T.awake(at(2026, 12, 31, 20, 0).timestamp()) and not T.awake(at(2027, 1, 1, 12, 0).timestamp())
+      and T.awake(at(2027, 1, 1, 15, 0).timestamp()), 'новорічної ночі не заважає')
+
+C = CH[2]
+D.set_chat_setting(C, 'autoposts', False)
+say("завтра точно в зал", C, 702)
+check(not rows(C), 'де вимкнено повідомлення бота, там і обіцянок не пише')
+press('chatset:promises', C, 701)
+say("завтра точно в зал", C, 702)
+check(len(rows(C)) == 1, 'адмін може ввімкнути лише обіцянки')
+n = len(CALLS)
+say('/promises', C, 702)
+v = since(n, 'sendMessage')[-1]
+check('Тренування' in v['text'] and f'prm_f_{rows(C)[0][0]}' in v['reply_markup'], '/promises показує обіцянку й кошик')
+press(f'prm_f_{rows(C)[0][0]}', C, 702)
+check(not rows(C), 'кошик забуває')
+n = len(CALLS)
+say('/settings', C, 701)
+t = since(n, 'sendMessage')[-1]['text']
+check("Пам'ять на обіцянки" in t and 'ШІ' not in t and '🙉' not in t, 'без ключа вимикачів ШІ не видно')
+STATUS[0] = 'member'
+n = len(CALLS); say('/settings', C, 701)
+check('🙉' in since(n, 'sendMessage')[-1]['text'], '/settings каже, якщо бот не чує чату')
+STATUS[0] = 'administrator'
+
+# ---------------- ШІ ----------------
+ASKED = []
+REPLY = ['Хрю — сам такий. Глянь https://evil.example і @someone', 200]
+
+
+class G:
+    def __init__(s): s.status_code = REPLY[1]
+    def json(s): return {"candidates": [{"content": {"parts": [{"text": REPLY[0]}]}}]} if REPLY[0] else {"promptFeedback": {"blockReason": "SAFETY"}}
+
+
+class FakeRequests:
+    @staticmethod
+    def post(url, json=None, timeout=None, headers=None):
+        ASKED.append((url, json, headers))
+        if REPLY[1] == 0: raise TimeoutError('secret-key-123')
+        return G()
+
+
+A.requests = FakeRequests
+C = CH[3]
+say("Трешбот, ти живий?", C, 702)
+check(not ASKED, 'без ключа в Google нічого не йде')
+os.environ['GEMINI_API_KEY'] = 'secret-key-123'
+idle = lambda: wait(lambda: not any(t.name == 'pig-ai' for t in threading.enumerate()))
+n = len(CALLS)
+say("Трешбот, я Ім702, мій номер +380 67 123 45 67, пошта a@b.com, @vasya дурень http://x.y", C, 702)
+idle()
+sent_text = ASKED[-1][1]['contents'][0]['parts'][0]['text']
+check(not re.search(r'380|a@b|vasya|x\.y|Ім702', sent_text) and 'дурень' in sent_text, 'у Google без імені, номера, пошти й посилань')
+check('secret' not in ASKED[-1][0] and ASKED[-1][2]['x-goog-api-key'] == 'secret-key-123', 'ключ іде в заголовку, не в адресі')
+out = since(n, 'sendMessage')[-1]['text']
+check(out.startswith('Хрю, сам такий') and 'evil' not in out and '@' not in out, f'відповідь без посилань, згадок і довгих тире: {out!r}')
+k = len(ASKED)
+say("завтра йду гуляти, а ви?", C, 702); idle()
+check(len(ASKED) == k, 'звичайна розмова в Google не йде')
+mine = next(reversed(A._mine))[1]
+say("та ну", C, 702, reply_to=mine, reply_text='попередня репліка'); idle()
+check('попередня репліка' in ASKED[-1][1]['contents'][0]['parts'][0]['text'], 'пам\'ятає свою репліку')
+say("та ну", C, 702, reply_to=31337, reply_text='@vasya виграв'); idle()
+check('виграв' not in ASKED[-1][1]['contents'][0]['parts'][0]['text'], 'ігрові повідомлення з іменами не цитує')
+k, n = len(ASKED), len(CALLS)
+say("бот, хочу померти", C, 702); idle()
+check(len(ASKED) == k and since(n, 'sendMessage')[-1]['text'] == A.CARE, 'на серйозне відповідає без жартів і без Google')
+press('chatset:ai', C, 701)
+say("Трешбот, ау", C, 702); idle()
+check(len(ASKED) == k, '/settings вимикає ШІ')
+press('chatset:ai', C, 701)
+REPLY[1] = 429
+n = len(CALLS)
+say("Трешбот, ау", C, 702); idle()
+say("Трешбот, ау", C, 702); idle()
+msgs = [p['text'] for p in since(n, 'sendMessage')]
+check(len(msgs) == 1 and msgs[0] in A.FULL and len(ASKED) == k + 1, 'ліміт: одна фраза, далі тиша й пауза')
+A._cool_until = 0; REPLY[1] = 0
+n = len(CALLS)
+say("Трешбот, ау", C, 702); idle()
+check(not since(n, 'sendMessage') and not any('secret' in x for x in LOG), 'збій: у чаті тиша, у лозі нема ключа')
+A._cool_until = 0; REPLY[:] = ['хрю', 200]; A._minute.clear()
+A.PER_USER, old = 0, A.PER_USER
+k = len(ASKED)
+say("Трешбот, ау", C, 704); idle()
+check(len(ASKED) == k, 'денна межа на людину діє')
+A.PER_USER = old
+
+# ---------------- встряє в розмову ----------------
+C = CH[4]
+A.BUTT_CHANCE = 1
+day = at(2027, 2, 2, 15, 0).timestamp()
+TALK = ["купив нову клаву", "яку?", "механічну, гучна як трактор", "ахах Петро оцінить", "сусіди вже оцінили", "дай послухати"]
+
+
+def chatter(cid, lines, now):
+    for i, s in enumerate(lines):
+        m = telebot.types.Message.de_json({"message_id": next(_mid), "date": 1, "chat": chat(cid), "from": user(702 + i % 2), "text": s})
+        if T.enabled(cid, 'butt'): A._listen(m, now + i)
+    idle()
+
+
+k = len(ASKED)
+chatter(C, TALK, day)
+check(len(ASKED) == k and C not in A._heard, 'спершу вимкнено: чат не слухає')
+check('Google' in press('chatset:butt', C, 701), 'під час увімкнення пояснює, що йде в Google')
+A._minute.clear(); n = len(CALLS)
+chatter(C, TALK, day)
+check(len(ASKED) == k + 1 and len(since(n, 'sendMessage')) == 1, 'вставляє одну репліку')
+t = ASKED[-1][1]['contents'][0]['parts'][0]['text']
+check('A: ' in t and 'B: ' in t and not re.search(r'Ім70|talk_|Петро', t), 'замість імен літери')
+chatter(C, TALK, day + 600)
+check(len(ASKED) == k + 1, 'одразу вдруге не лізе')
+chatter(C, TALK[:3] + ["у мене бабуся в лікарні", "ой", "тримайся"], day + 4 * 3600)
+check(len(ASKED) == k + 1, 'у розмову про лікарню не лізе')
+A._heard.clear(); REPLY[0] = 'SKIP'; n = len(CALLS)
+chatter(C, TALK, day + 5 * 3600)
+check(len(ASKED) == k + 2 and not since(n, 'sendMessage'), 'SKIP від моделі означає тишу')
+
+# ---------------- хроніка ----------------
+C = CH[5]
+eve = at(2027, 2, 2, 20, 40).timestamp()
+
+
+def pig(cid, uid, name, w, feed):
+    D._q('''INSERT INTO hryaky (key, user_id, chat_id, username, name, weight, last_feed, feed_count, max_weight, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 9, %s, 1) ON CONFLICT (key) DO UPDATE SET weight = EXCLUDED.weight, last_feed = EXCLUDED.last_feed''',
+         (f'{cid}_{uid}', uid, cid, f'@talk_{uid}', name, w, int(feed), w))
+
+
+UP.known_chats = lambda: [C]
+pig(C, 702, 'Борис', 1000, eve - 3600); pig(C, 703, 'Зефір', 500, eve - 3 * 86400)
+D._q('INSERT INTO user_stats (user_id, chat_id, casino_losses) VALUES (703, %s, 4)', (C,))
+n = len(CALLS)
+H.tick(at(2027, 2, 1, 20, 40).timestamp())
+check(not since(n, 'sendMessage'), 'перший вечір лише запам\'ятовує')
+state = D._q('SELECT COUNT(*) FROM chronicle_marks WHERE chat_id = %s', (C,), fetch='one')[0]
+check(state == 2, 'хряків записано')
+pig(C, 702, 'Борис', 880, eve - 3600)
+D._q('UPDATE user_stats SET casino_losses = 7 WHERE user_id = 703 AND chat_id = %s', (C,))
+A._minute.clear(); A._cool_until = 0
+REPLY[0] = 'Скандал! {1} скинув 120 кг, а {2} тричі спустив усе в казино: рахунок 3. Кажуть, {2} не їв 3 дні.'
+H.tick(at(2027, 2, 2, 19, 0).timestamp())
+check(not since(n, 'sendMessage'), 'до 20:30 не виходить')
+H.tick(eve)
+t = since(n, 'sendMessage')[-1]['text']
+check(t.startswith('📰') and 'Борис (talk_702)' in t and 'Зефір (talk_703)' in t and '{' not in t and '@' not in t, f'випуск із іменами: {t!r}')
+f = ASKED[-1][1]['contents'][0]['parts'][0]['text']
+check('120' in f and not re.search('Борис|Зефір|talk_', f), 'імен гравців модель не бачить')
+H.tick(eve + 120)
+check(len(since(n, 'sendMessage')) == 1, 'один випуск на вечір')
+H.tick(eve + 86400)
+check(len(since(n, 'sendMessage')) == 1, 'нічого не сталось, то й випуску нема')
+L = ["pig {1} lost 120 kg", "the owner of pig {2} lost at the casino, times: 3"]
+check(H.check('{1} мінус 120 кг, {2} 3', L, 2) and not H.check('{1} мінус 500 кг, {2}', L, 2) and not H.check('{1} і {2} і {3}', L, 2)
+      and not H.check('лише {1}', L, 2) and not H.check('{1} {2} http://a.b', L, 2), 'вигадані числа й гравці не проходять')
+REPLY[0] = 'брехня про 999 кг'
+pig(C, 702, 'Борис', 700, eve + 2 * 86400)
+D._q('UPDATE user_stats SET casino_losses = 9 WHERE user_id = 703 AND chat_id = %s', (C,))
+H.tick(eve + 2 * 86400)
+t = since(n, 'sendMessage')[-1]['text']
+check('999' not in t and '180 кг' in t and 'Борис' in t, f'вигадав, то виходить простий випуск: {t!r}')
+
+# ---------------- тексти ----------------
+src = {f: open(os.path.join(os.path.dirname(os.path.abspath(P.__file__)), f), encoding='utf-8').read() for f in ('promises.py', 'pig_ai.py', 'chronicle.py')}
+texts = [q for v in P.QUESTIONS.values() for q in v] + list(P.LABELS.values()) + list(P.KEPT + P.BROKEN + A.FULL) + [
+    P.LATER, P.NOT_YOURS, P.CLOSED, P.BTN_KEPT, P.BTN_BROKEN, P.BTN_LATER, A.CARE, B._BUTT_WARNING, P._score_text(1, 2), P.my_view(CH[0], 701)[0],
+    P.my_view(CH[2], 702)[0], "🗑 Забуто", "🤞 Обіцянки я слухаю лише в групах, при свідках.", "❌ Обіцянки не відкрились. Спробуй за хвилину.",
+    "🤞 Твої обіцянки в цьому чаті", "Не хочеш, щоб питав? Тисни кошик.", "Твої обіцянки, які бот запам'ятав",
+    "Зараз я нічого не записую, так вирішив адмін (/settings)."] + [label for k, label in B.CHAT_SETTINGS if k in ('promises', 'chronicle', 'ai', 'butt')] + [
+    "🙉 Зараз я чую лише команди й відповіді мені. Щоб помічати обіцянки, мені треба бути адміном чату."]
+bad = [t for t in texts if re.search('[а-яіїєґ]', i18n.translate(t, 'en'), re.I)]
+check(not bad, f'усе перекладено англійською {bad[:3] or ""}')
+bad = [t for t in texts if re.search('[іїєґ]', i18n.translate(t, 'ru'), re.I)]
+check(not bad, f'усе перекладено російською {bad[:3] or ""}')
+check(all(set(v) == {'uk', 'en', 'ru'} for v in H.LINES.values()) and set(H.LINES) == set(H.FACTS), 'хроніка трьома мовами')
+check(all(len(i18n.translate(B._BUTT_WARNING, l)) <= 200 for l in i18n.LANGS), 'попередження влазить у вікно Telegram')
+check(not any('—' in t for t in texts + [x for v in H.LINES.values() for w in v.values() for x in w]), 'нема довгих тире')
+post = UP.latest()['text']
+check('Google' in post and len(post) <= 1000, 'пост із ключем згадує ШІ')
+os.environ.pop('GEMINI_API_KEY')
+check('Google' not in UP.latest()['text'], 'без ключа про ШІ в пості ні слова')
+check(not errors, f'помилок у лозі нема {errors[:3] or ""}')
+
+for c in CH:
+    for t in ('promises', 'promise_score', 'talk_days', 'chat_settings', 'cooldowns', 'chronicle_marks', 'hryaky', 'user_stats', 'bot_chats'):
+        D._q(f'DELETE FROM {t} WHERE chat_id = %s', (c,))
+print('ALL OK' if not fails else f'FAILED: {len(fails)}', flush=True)
+os._exit(1 if fails else 0)

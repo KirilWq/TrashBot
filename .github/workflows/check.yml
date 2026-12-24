@@ -58,6 +58,12 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
         run: timeout 120 python tests/update_posts_test.py .
+      - name: The bot talks (promises, AI, chronicle)
+        env:
+          DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
+          BOT_TOKEN: '123456:FAKE'
+          PORT: '18083'
+        run: timeout 300 python tests/bot_talks_test.py .
       - name: New Year's night
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
