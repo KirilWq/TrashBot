@@ -54,6 +54,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
         run: timeout 300 python tests/party_games_test.py .
+      - name: Barn, trips, duels and kids
+        env:
+          DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
+        run: timeout 420 python tests/farm_test.py .
       - name: Update posts
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/trash

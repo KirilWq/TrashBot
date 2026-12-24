@@ -8015,6 +8015,8 @@ def buy_shop_item_bulk(user_id, chat_id, item_id, quantity):
                 expires_at = NULL
         ''', (user_id, chat_id, item_id, quantity))
         conn.commit()
+        if currency == 'coins':
+            _coin_flow('shop', 0, total)
         return {'success': True, 'item': item, 'quantity': quantity, 'total': total,
                 'currency': currency, 'balance': balance}
     except Exception as e:
