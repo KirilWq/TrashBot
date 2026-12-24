@@ -98,6 +98,7 @@ def process(d):
 
 
 def say(text, cid, uid, reply_to=None, reply_text='x', **extra):
+    B.spam_data.clear()     # тест пише швидше за людину, захист від спаму тут ні до чого
     mid = next(_mid)
     msg = {"message_id": mid, "date": int(time.time()), "chat": chat(cid), "from": user(uid), "text": text, **extra}
     if text.startswith('/'):
