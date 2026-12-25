@@ -1425,7 +1425,10 @@ def feed_bulk(user_id, chat_id, energy=None, times=None):
     add_xp(user_id, chat_id, xp, apply_skin_bonus=False)
     referral_reward_after_feed(user_id, chat_id)
 
-    extra = []
+    # Сезон чату й квест чату: як n годувань по одному, рахуються лише набрані кілограми
+    gained = sum(d for d in feed_changes if d > 0)
+    extra = list(chat_quest_after_feed(chat_id, gained))
+    season_after_feed(user_id, chat_id, gained)
     # Досягнення
     try:
         hryak = get_hryak(user_id, chat_id)

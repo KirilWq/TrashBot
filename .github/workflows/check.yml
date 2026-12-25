@@ -58,6 +58,12 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
         run: timeout 420 python tests/farm_test.py .
+      - name: Season counts bulk feeding
+        env:
+          DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
+          BOT_TOKEN: '123456:FAKE'
+          PORT: '18084'
+        run: timeout 300 python tests/season_test.py .
       - name: Update posts
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/trash
