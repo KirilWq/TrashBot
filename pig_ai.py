@@ -275,7 +275,8 @@ def ask(system, text, schema=None, smart=False, rough=False):
             break
     if 'blocked' in whys:   # Google живий, просто не сподобалась відповідь: інших людей це не стосується
         return None, 'blocked'
-    limit = all(w == 429 for w in whys)     # або плану нема, бо всі моделі відпочивають
+    # 'limit' лише коли вичерпано день: межа на хвилину скоро мине
+    limit = all(w == 429 for w in whys) and all(_model_cool.get(m, 0) > time.time() + COOL_429 for _p, m in TRIES)
     if whys:
         _cool_until, _cool_why = time.time() + COOL_ERROR, 'limit' if limit else 'error'
     return None, 'limit' if limit else 'error'

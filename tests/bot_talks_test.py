@@ -483,6 +483,15 @@ msgs = [p['text'] for p in since(n, 'sendMessage')]
 check(len(msgs) == 1 and msgs[0] in A.FULL and len(ASKED) == k + 2, 'ліміт: одна фраза, кожна модель пробувана раз, далі пауза')
 check([json.loads(p['reaction'])[0]['emoji'] for p in since(n, 'setMessageReaction')] == ['😴'], 'ліміт: замість тиші реакція')
 check(A._model_cool[A.MODEL] > time.time() + 600, 'денна межа Google: модель відпочиває довше')
+A._model_cool.clear(); A._cool_until = 0; A._minute.clear()
+class Minute(G):
+    def __init__(s): super().__init__(); s.text = 'quota PerMinute'
+keep, FakeRequests.post = FakeRequests.post, staticmethod(lambda *a, **k: Minute())
+n = len(CALLS)
+say("Трешбот, ау", C, 702); idle()
+check(since(n, 'sendMessage')[-1]['text'] in A.BUSY, 'межа на хвилину: просить зачекати, а не «завтра»')
+FakeRequests.post = keep
+D._q("DELETE FROM cooldowns WHERE chat_id = %s AND kind = 'ai_busy'", (C,))
 A._model_cool.clear()
 A._cool_until = 0; REPLY[1] = 0
 n = len(CALLS)
