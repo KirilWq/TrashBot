@@ -109,11 +109,12 @@ def add(chat_id, user_id, message_id, topic, due):
     _tables()
     due = int(due)
     day = chat_talk.kyiv(due).strftime('%Y-%m-%d')
+    # «завтра» без справи не забирає місця в справжніх обіцянок
     rows = _db._q('SELECT due_at, topic FROM promises WHERE chat_id = %s AND user_id = %s', (chat_id, user_id), fetch='all')
-    if rows is None or len(rows) >= MAX_OPEN:
+    if rows is None or len([r for r in rows if (r[1] == 'when') == (topic == 'when')]) >= MAX_OPEN:
         return False
     same = [r[1] for r in rows if chat_talk.kyiv(int(r[0])).strftime('%Y-%m-%d') == day]
-    if len(same) >= MAX_PER_DAY or (topic == 'when' and 'when' in same):   # десять «завтра» це одне «завтра»
+    if 'when' in same if topic == 'when' else len(same) - same.count('when') >= MAX_PER_DAY:   # десять «завтра» це одне «завтра»
         return False
     return bool(_db._q('''INSERT INTO promises (chat_id, user_id, message_id, topic, due_at, first_due)
                           VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING''',
@@ -133,11 +134,19 @@ def hear(message, now=None):
         return False
     now = time.time() if now is None else now
     found = promise_words.parse(message.text, chat_talk.kyiv(now), jitter=random.randint(0, 25))
-    if not found or not chat_talk.enabled(chat_id, 'promises'):
+    if not chat_talk.enabled(chat_id, 'promises'):
+        return False
+    if not found:
+        glimpse = promise_words.seen(message.text)
+        if glimpse:
+            logger.info(f"🤞 {chat_id}: є слово про час, не записую: {glimpse[0]}")
+            if glimpse[1]:
+                react(chat_id, message.message_id, '👀')
         return False
     topic, due = found
     if not add(chat_id, user.id, message.message_id, topic, due.timestamp()):
-        react(chat_id, message.message_id, '👀')      # почув, але на той день уже досить записаного
+        logger.info(f"🤞 {chat_id}: на {due:%d.%m} уже досить записаного")
+        react(chat_id, message.message_id, '👀')
         return False
     logger.info(f"🤞 Обіцянка в {chat_id}: {topic}, спитаю {due:%d.%m %H:%M}")
     react(chat_id, message.message_id)
