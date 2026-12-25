@@ -75,6 +75,7 @@ class Cap(logging.Handler):
 
 LOG = []
 logging.getLogger().addHandler(Cap())
+logging.getLogger().setLevel(logging.INFO)     # інакше перевірки «у лозі нема» дивились би в порожнечу
 import bot as B
 import db as D
 import i18n
@@ -398,6 +399,7 @@ n = len(CALLS)
 for kw, why in (({'act': 'silent'}, 'модель не має жарту'), ({'score': 3}, 'слабкий жарт'), ({'quote': 'зелений крокодил'}, 'зачіпка вигадана'),
                 ({'target': 40}, 'такого рядка нема'), ({'text': 'Яка цікава розмова!'}, 'штамп'), ({'text': 'а' * 300}, 'задовгий'),
                 ({'text': "Нарешті в чаті хтось звучить, як мій хлів о п'ятій ранку."}, 'приклад із підказки'), ({'target': None}, 'не за формою')):
+    D._q("DELETE FROM ai_usage WHERE scope = %s", (f'b:{C}',))
     k = len(ASKED)
     rest(); answer(**kw); chatter(C, TALK, day)
     check(len(ASKED) == k + 1 and not since(n, 'sendMessage', 'setMessageReaction'), f'мовчить: {why}')
