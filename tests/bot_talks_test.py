@@ -652,6 +652,7 @@ def add_pig(uid, name, w, fed=3600, coins=50):
 
 
 add_pig(702, 'Борис', 300, coins=77); add_pig(703, 'Зефір', 900, fed=5 * 86400); add_pig(704, 'сало', 10)
+M.MOOD_CHANCE = 1
 ask_json(text='На троні {2p}, а {1p} хай доїдає. Команда /feed у поміч.', react='👑', feeling=0)
 got = talk_to('бот, хто тут найжирніший, Борис чи Зефіра хряк?')
 check(got == ['На троні Зефір, а Борис хай доїдає. Команда /feed у поміч.'] or got == ['На троні сало, а Борис хай доїдає. Команда /feed у поміч.'], f'номери стали кличками: {got}')
@@ -663,6 +664,11 @@ talk_to('бот, просто поговоримо про хмари')
 check('900 kg' not in prompt() and 'Real commands' not in prompt() and '300 kg' in prompt(), 'у балачці чужі цифри не заважають')
 talk_to('бот, сало смачне?')
 check('сало смачне' in prompt(), 'звичайне слово не плутає з кличкою')
+check('the lot fell on' not in prompt(), 'на звичайне питання жеребу нема')
+M.MOOD_CHANCE = 0; talk_to('бот, хто сьогодні платить за піцу?')
+check('the lot fell on {' in prompt() and 'Your mood today' not in prompt(), 'обрати людину: жереб каже кого, настрій не лізе щоразу')
+talk_to('бот, хто тут найжирніший?')
+check('the lot fell on' not in prompt(), 'найжирнішого жеребом не обирає')
 ask_json(text='Там {9} сидить.')
 check(talk_to('бот, хто?')[0] in A.DODGE, 'вигаданий гравець не проходить')
 ask_json(text='Тисни /megafeed і буде тобі каша')

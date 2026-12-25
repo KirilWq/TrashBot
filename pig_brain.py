@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 LANGS = i18n.LANGS
 MAX_PEOPLE = 12
+MOOD_CHANCE = 1 / 3     # настрій видно не в кожній відповіді, інакше всі жарти про одне
 TURNS, TURN_TTL = 8, 30 * 60
 BOND_MAX = 10
 FORGET_DAYS = 60
@@ -247,6 +248,9 @@ _GAME = re.compile(r"хряк|свин|кабан|ваг[аиіу]|важ|\bкг
 _HOWTO = re.compile(r"як(?!що)|що (?:тут|мені|можна|робити|вмієш|ти)|шо (?:тут|можна|робити|вмієш)|де |навіщо|команд|можна|гра|допомо|вмієш|"
                     r"как|что (?:тут|мне|можно|делать|умеешь)|где|помог|игр|how|what can|where|help|command", re.I)
 
+# «хто сьогодні платить?»: обрати треба жеребом. «хто найжирніший?» сюди не входить, там відповідь у числах
+_PICK = re.compile(r"(?<!\w)(?:хто|кого|кому|кто|who)(?!\w)(?!.*(?:най|сам(?:ий|ый|ая|а)\b|більш|больше|\w+est\b|most))", re.I | re.S)
+
 _commands = {}           # команда -> опис, з /help
 
 
@@ -287,12 +291,11 @@ def _can_do(user_id, chat_id, has_pig):
         return []
 
 
-def luck(folk, rnd=random):
+def luck(rnd=random):
     """Випадок тягне бот: модель на прохання «обери» завжди називає те саме."""
-    who = '{%d}' % rnd.choice(folk)['n'] if len(folk) > 1 else 'nobody, the chat has no other players'
     return (f"coin: {rnd.choice(('heads', 'tails'))}; dice: {rnd.randint(1, 6)}; percent: {rnd.randint(0, 100)}; "
             f"if they give options, take of two the {('1st', '2nd')[rnd.randrange(2)]}, of three number {rnd.randint(1, 3)}, "
-            f"of four number {rnd.randint(1, 4)}, of five or more number {rnd.randint(1, 5)}; random player: {who}")
+            f"of four number {rnd.randint(1, 4)}, of five or more number {rnd.randint(1, 5)}")
 
 
 _WEEKDAYS = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')
@@ -305,9 +308,12 @@ def knowledge(chat_id, user_id, text, folk, now=None):
     score, talks = bond(chat_id, user_id, now)
     me = folk[0]
     out = [f"Now: {_WEEKDAYS[d.weekday()]} {d:%d.%m.%Y %H:%M}, Kyiv.",
-           f"Your mood today: {MOODS[mood(chat_id, d.strftime('%Y-%m-%d'))][1]}. Let it colour the answer, never announce it.",
            "The person talking to you is {1}. {1} " + ("is new to you, sniff them" if talks < 2 else _bond_row(score)[2]) + ".",
-           "Luck, already drawn by the barn: " + luck(folk) + "."]
+           "Luck, already drawn by the barn: " + luck() + "."]
+    if len(folk) > 1 and _PICK.search(text):
+        out.append("If they want you to pick a person, the lot fell on {%d}: name that token." % random.choice(folk)['n'])
+    if random.random() < MOOD_CHANCE:
+        out.insert(1, f"Your mood today: {MOODS[mood(chat_id, d.strftime('%Y-%m-%d'))][1]}. A light touch in the voice; the joke is still about their words.")
     game = bool(_GAME.search(text) or _TOKEN.search(text))
     out.append("Game facts: " + _about(me, now) + ".")
     if game:

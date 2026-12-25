@@ -39,13 +39,13 @@ URL = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateC
 MODEL = os.environ.get('GEMINI_MODEL') or 'gemini-3.5-flash-lite'
 SPARE = 'gemini-3.1-flash-lite'
 TRIES = ((0, MODEL), (2, MODEL), (0, SPARE))    # (пауза, модель)
-# Розумніші моделі лише для хроніки: 25.12 безкоштовна 3.8 тричі не вклалась у 25 секунд, а розмова стільки
-# не чекає. Безкоштовно їм дають близько 20 запитів на добу кожній. Не встигли, то пише звичайна.
-SMART = (os.environ.get('GEMINI_SMART_MODEL') or 'gemini-3.8-flash', 'gemini-3.6-flash')
+# Розумніші моделі лише для хроніки: 25.12 безкоштовна 3.6 відповіла за 57 секунд, а 3.8 не вклалась і в 60,
+# розмова стільки не чекає. Безкоштовно їм дають близько 20 запитів на добу кожній. Не встигли, то пише звичайна.
+SMART = (os.environ.get('GEMINI_SMART_MODEL') or 'gemini-3.6-flash', 'gemini-3.8-flash')
 SMART_PER_DAY = 18
-TIMEOUT, SMART_TIMEOUT = 12, 60
+TIMEOUT, SMART_TIMEOUT = 12, 90
 SMART_REST = 1800              # не встигла відповісти, то пів години її не чіпаємо
-PER_USER, PER_CHAT, PER_DAY, PER_MINUTE = 60, 150, 300, 10
+PER_USER, PER_CHAT, PER_DAY, PER_MINUTE = 120, 250, 400, 10     # Google безкоштовно дає близько 500 на добу
 COOL_429, COOL_429_DAY, COOL_ERROR = 90, 3600, 20
 MAX_IN, MAX_OUT = 500, 400
 QUEUE, QUEUE_WAIT = 6, 20      # скільки людей можуть чекати відповіді разом і скільки секунд

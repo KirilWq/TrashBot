@@ -86,8 +86,7 @@ Work like this:
 5. "act": "say" if the text is truly funny, "react" if a silent emoji is better, "silent" if the talk is private, sad, tense, about health, money
    trouble, the war, or there is nothing to hook on. "emoji" is one of {emoji}.
 
-Your mood today: {mood}. It may colour the joke, never explain it.
-Never: greet, summarise the talk, ask what they are talking about, comment on them being quiet or loud, start with "Хрю", explain the joke,
+{mood}Never: greet, summarise the talk, ask what they are talking about, comment on them being quiet or loud, start with "Хрю", explain the joke,
 give advice, mention being a bot, name the form you use ("Правило хліва:", "Прогноз:", "Новина:"), open like one of your earlier lines, repeat the wording of the examples or of your earlier lines.
 
 Examples of the level:
@@ -295,7 +294,8 @@ def compose(shown, earlier=(), styles=None, mood='philosopher', rough=False):
     styles = styles or random.sample(range(len(STYLES)), 3)
     mine = '\nYour earlier lines, do not repeat their idea or form:\n- ' + '\n- '.join(earlier) if earlier else ''
     system = pig_ai.PERSONA + TASK.format(styles='; '.join(f'({i}) {STYLES[i]}' for i in styles), emoji=' '.join(EMOJI),
-                                           earlier=mine, mood=pig_brain.MOODS[mood][1])
+                                           earlier=mine,
+                                           mood=f"Your mood today: {pig_brain.MOODS[mood][1]}. A light touch, never explain it.\n" if random.random() < pig_brain.MOOD_CHANCE else '')
     out, why = pig_ai.ask(system, '<chat>\n' + '\n'.join(shown) + '\n</chat>', schema=SCHEMA, rough=rough, think='medium')
     if not out:
         return 'silent', None, f'ШІ: {why}', None
@@ -339,7 +339,7 @@ def _butt(chat_id, n, lines, topic, now):
 
 # ---------------------------------------------------------------- перевірка зі справжнім ШІ
 
-CHECK = 'ai-4'           # новий номер запускає перевірку ще раз після деплою
+CHECK = 'ai-5'           # новий номер запускає перевірку ще раз після деплою
 CHECK_WAIT, CHECK_PAUSE = 20, 7
 SAMPLES = (
     ("1 A: купив собі робот-пилосос", "2 B: і як?", "3 A: він застряг під диваном і кличе на допомогу", "4 B: ахаха прям як я в понеділок"),
