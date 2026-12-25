@@ -421,7 +421,7 @@ def _loose(s, now, jitter):
         due = _moment(s, now)
         return ('when', fit(due + timedelta(minutes=jitter), now)) if due else None
     day = _day_and_kind(s, now)
-    if day and day[0] > now.date() and len(left.split()) <= 3 and not _NO_PLAN.search(s) and not _NOT_MINE.search(s):
+    if day and (day[0] > now.date() or _TOMORROW.search(s)) and len(left.split()) <= 3 and not _NO_PLAN.search(s) and not _NOT_MINE.search(s):
         return 'when', _ask_at(*day, s, now, jitter)
     return None
 
