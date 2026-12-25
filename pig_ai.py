@@ -61,7 +61,7 @@ REPLY_TASK = "Someone is talking to you. Answer them in the language they write 
 _bot = None
 _bot_id = None
 _username = ''
-_cool_until = 0
+_cool_until, _cool_why = 0, 'error'
 answered = False         # чи відповідав ШІ бодай раз від запуску (для посту про оновлення)
 _minute = deque()
 _lock = threading.Lock()
@@ -134,6 +134,8 @@ def _minute_ok():
 
 def refused(chat_id, user_id=None):
     """None, якщо можна ще один запит (і рахує його), інакше 'error' (зачекай хвилину) або 'limit' (на сьогодні досить)."""
+    if time.time() < _cool_until:
+        return _cool_why
     if not _minute_ok():
         return 'error'
     if user_id and not _count(f'u:{user_id}', PER_USER):
@@ -169,7 +171,7 @@ def _call(model, body, key):
 def ask(system, text, temperature=1.0, schema=None):
     """(відповідь, причина). Відповідь None, якщо не вийшло: 'off', 'limit' або 'error'.
     Безкоштовний Gemini часто каже 503 «перевантажено», тож пробуємо ще раз, а потім запасну модель."""
-    global _cool_until, answered
+    global _cool_until, _cool_why, answered
     key = os.environ.get('GEMINI_API_KEY', '').strip()
     if not key:
         return None, 'off'
@@ -195,7 +197,8 @@ def ask(system, text, temperature=1.0, schema=None):
         if not again:
             break
     _cool_until = time.time() + (COOL_429 if why == 429 else COOL_ERROR)
-    return None, 'limit' if why == 429 else 'error'
+    _cool_why = 'limit' if why == 429 else 'error'
+    return None, _cool_why
 
 
 # ---------------------------------------------------------------- до бота звертаються
