@@ -288,7 +288,7 @@ def compose(shown, earlier=(), styles=None, mood='philosopher', rough=False):
     mine = '\nYour earlier lines, do not repeat their idea or form:\n- ' + '\n- '.join(earlier) if earlier else ''
     system = pig_ai.PERSONA + TASK.format(styles='; '.join(f'({i}) {STYLES[i]}' for i in styles), emoji=' '.join(EMOJI),
                                            earlier=mine, mood=pig_brain.MOODS[mood][1])
-    out, why = pig_ai.ask(system, '<chat>\n' + '\n'.join(shown) + '\n</chat>', schema=SCHEMA, smart=True, rough=rough)
+    out, why = pig_ai.ask(system, '<chat>\n' + '\n'.join(shown) + '\n</chat>', schema=SCHEMA, rough=rough, think='medium')
     if not out:
         return 'silent', None, f'ШІ: {why}', None
     try:
@@ -331,7 +331,7 @@ def _butt(chat_id, n, lines, topic, now):
 
 # ---------------------------------------------------------------- перевірка зі справжнім ШІ
 
-CHECK = 'ai-3'           # новий номер запускає перевірку ще раз після деплою
+CHECK = 'ai-4'           # новий номер запускає перевірку ще раз після деплою
 CHECK_WAIT, CHECK_PAUSE = 20, 7
 SAMPLES = (
     ("1 A: купив собі робот-пилосос", "2 B: і як?", "3 A: він застряг під диваном і кличе на допомогу", "4 B: ахаха прям як я в понеділок"),
@@ -373,6 +373,10 @@ def selfcheck():
             bad += what.startswith('ШІ:') if what else 0
             logger.info(f"🧪 ШІ, розмова «{shown[0][5:]}»: {act} {target or ''} {what}")
             time.sleep(CHECK_PAUSE)
+        at = time.time()
+        out, why = pig_ai.ask(pig_ai.PERSONA, "Describe a pig who lost 12 kg in one gossip sentence in Ukrainian.", smart=True, rough=True)
+        logger.info(f"🧪 ШІ, для хроніки за {time.time() - at:.0f} с: {pig_ai.clean_out(out) if out else why}")
+        bad += not out
         logger.info(f"🧪 ШІ перевірено, збоїв: {bad}")
 
     threading.Thread(target=run, daemon=True, name='ai-check').start()

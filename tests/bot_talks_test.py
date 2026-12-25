@@ -556,7 +556,7 @@ check(len(ASKED) == k + 1 and len(m) == 1 and int(m[0]['reply_to_message_id']) =
 t = ASKED[-1][1]['contents'][0]['parts'][0]['text']
 check('1 A: ' in t and '2 B: ' in t and not re.search(r'Ім70|talk_|Петро', t), 'замість імен літери')
 check(ASKED[-1][1]['generationConfig']['responseSchema'] == I.SCHEMA, 'модель відповідає за формою')
-check(A.SMART in ASKED[-1][0], 'для розмови береться розумніша модель')
+check(A.MODEL in ASKED[-1][0] and ASKED[-1][1]['generationConfig']['thinkingConfig']['thinkingLevel'] == 'medium', 'у розмові швидка модель, але думає довше')
 chatter(C, TALK, day + 600)
 chatter(C, TALK, day + 3600)
 check(len(ASKED) == k + 1, 'сказав своє, і дві години не лізе')
@@ -618,9 +618,9 @@ D._q("DELETE FROM event_gifts_sent WHERE gift_key = %s", (f'ai_check:{I.CHECK}',
 answer(); A._minute.clear()
 k, n = len(ASKED), len(CALLS)
 I.selfcheck()
-check(wait(lambda: any('ШІ перевірено, збоїв: 0' in x for x in LOG)) and len(ASKED) == k + len(I.ASKS) + len(I.SAMPLES), 'перевірка після деплою пройшла всі зразки')
+check(wait(lambda: any('ШІ перевірено, збоїв: 0' in x for x in LOG)) and len(ASKED) == k + len(I.ASKS) + len(I.SAMPLES) + 1, 'перевірка після деплою пройшла всі зразки')
 I.selfcheck(); _real_sleep(0.3)
-check(len(ASKED) == k + len(I.ASKS) + len(I.SAMPLES) and not since(n, 'sendMessage'), 'вдруге не йде, у чати нічого не пише')
+check(len(ASKED) == k + len(I.ASKS) + len(I.SAMPLES) + 1 and not since(n, 'sendMessage'), 'вдруге не йде, у чати нічого не пише')
 
 # ---------------- мізки: гра, імена, настрій, ставлення, нитка розмови ----------------
 C = CH[7]
@@ -774,12 +774,14 @@ check(state == 2, 'хряків записано')
 pig(C, 702, 'Борис', 880, eve - 3600)
 D._q('UPDATE user_stats SET casino_losses = 7 WHERE user_id = 703 AND chat_id = %s', (C,))
 fresh()
+FAILS[:] = [503]
 REPLY[0] = 'Скандал! {1} скинув 120 кг, а {2} тричі спустив усе в казино: рахунок 3. Кажуть, {2} не їв 3 дні.'
 H.tick(at(2027, 2, 2, 19, 0).timestamp())
 check(not since(n, 'sendMessage'), 'до 20:30 не виходить')
 H.tick(eve)
 t = since(n, 'sendMessage')[-1]['text']
 check(t.startswith('📰') and 'Борис (talk_702)' in t and 'Зефір (talk_703)' in t and '{' not in t and '@' not in t, f'випуск із іменами: {t!r}')
+check(A.SMART[0] in ASKED[-2][0] and A.SMART[1] in ASKED[-1][0] and A._model_cool[A.SMART[0]] > time.time() + 1000, 'хроніку пишуть розумніші моделі, і та, що не відповіла, відпочиває')
 f = ASKED[-1][1]['contents'][0]['parts'][0]['text']
 check('120' in f and not re.search('Борис|Зефір|talk_', f), 'імен гравців модель не бачить')
 H.tick(eve + 120)

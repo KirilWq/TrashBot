@@ -39,11 +39,12 @@ URL = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateC
 MODEL = os.environ.get('GEMINI_MODEL') or 'gemini-3.5-flash-lite'
 SPARE = 'gemini-3.1-flash-lite'
 TRIES = ((0, MODEL), (2, MODEL), (0, SPARE))    # (пауза, модель)
-# Розумніша модель для жартів, яких ніхто не чекає на секунду (хроніка, розмова). Безкоштовно їй дають
-# близько 20 запитів на добу, тож беремо з запасом, а далі працює звичайна.
-SMART = os.environ.get('GEMINI_SMART_MODEL') or 'gemini-3.8-flash'
+# Розумніші моделі лише для хроніки: 25.12 безкоштовна 3.8 тричі не вклалась у 25 секунд, а розмова стільки
+# не чекає. Безкоштовно їм дають близько 20 запитів на добу кожній. Не встигли, то пише звичайна.
+SMART = (os.environ.get('GEMINI_SMART_MODEL') or 'gemini-3.8-flash', 'gemini-3.6-flash')
 SMART_PER_DAY = 18
-TIMEOUT, SMART_TIMEOUT = 12, 25
+TIMEOUT, SMART_TIMEOUT = 12, 60
+SMART_REST = 1800              # не встигла відповісти, то пів години її не чіпаємо
 PER_USER, PER_CHAT, PER_DAY, PER_MINUTE = 60, 150, 300, 10
 COOL_429, COOL_429_DAY, COOL_ERROR = 90, 3600, 20
 MAX_IN, MAX_OUT = 500, 400
@@ -81,7 +82,7 @@ How to be funny:
 
 What you know comes in <facts>. It is true, use it when they ask about the game or when one fact makes the joke land; otherwise leave it out.
 - People are tokens: {1} is a person, {1p} is that person's pig. Copy a token exactly, it turns into a name in the nominative case,
-  so build the sentence to fit that: "на троні {2}, а не ти". Never invent a token, never write "[someone]".
+  so make it the subject or put it after "на ім'я" or a dash: "на троні {2}, а не ти", never "твоєму {1p}". Never invent a token, never write "[someone]".
 - Never invent weights, coins, places or events of the game. If the facts do not say, admit it like a pig would.
 - When they ask who, how likely, heads or tails, to choose or to guess about people, use the result in "Luck" as if you decided it yourself.
 - You cannot run commands or give coins. Name a command only from the list in <facts>, written like /feed.
@@ -234,19 +235,18 @@ def _plan(smart):
     """Які моделі пробувати. Ті, що відпочивають після 429, пропускаємо."""
     now = time.time()
     plan = [(pause, m, TIMEOUT) for pause, m in TRIES if now >= _model_cool.get(m, 0)]
-    if smart and now >= _model_cool.get(SMART, 0) and _count('smart', SMART_PER_DAY):
-        plan.insert(0, (0, SMART, SMART_TIMEOUT))
-    return plan
+    first = [m for m in SMART if now >= _model_cool.get(m, 0)] if smart else []
+    return [(0, m, SMART_TIMEOUT) for m in first if _count('smart', SMART_PER_DAY)] + plan
 
 
-def ask(system, text, schema=None, smart=False, rough=False):
+def ask(system, text, schema=None, smart=False, rough=False, think='low'):
     """(відповідь, причина). Відповідь None, якщо не вийшло: 'off', 'limit', 'blocked' або 'error'.
     Безкоштовний Gemini часто каже 503 «перевантажено», тож пробуємо ще раз, а потім запасну модель."""
     global _cool_until, _cool_why, answered
     key = os.environ.get('GEMINI_API_KEY', '').strip()
     if not key:
         return None, 'off'
-    config = {'maxOutputTokens': 3000, 'thinkingConfig': {'thinkingLevel': 'low'}}
+    config = {'maxOutputTokens': 3000, 'thinkingConfig': {'thinkingLevel': think}}
     if schema:
         config.update(responseMimeType='application/json', responseSchema=schema)
     plan, soft, whys = _plan(smart), False, []
@@ -267,6 +267,8 @@ def ask(system, text, schema=None, smart=False, rough=False):
             return out, None
         whys.append(why)
         logger.warning(f"🐷 ШІ {model}: {why}")
+        if model in SMART and why != 'blocked':
+            _model_cool[model] = max(_model_cool.get(model, 0), time.time() + SMART_REST)
         if why == 'blocked':
             soft = True
         if why == 400:      # модель не знає якогось налаштування: далі без зайвого
