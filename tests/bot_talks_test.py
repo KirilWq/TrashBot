@@ -78,7 +78,7 @@ logging.getLogger().addHandler(Cap())
 import bot as B
 import db as D
 import i18n
-import chat_talk as T, promise_words as W, promises as P, pig_ai as A, chronicle as H, update_posts as UP
+import chat_talk as T, promise_words as W, promises as P, pig_ai as A, butt_in as I, chronicle as H, update_posts as UP
 B.bot.threaded = False
 errors.clear()
 fails = []
@@ -336,36 +336,111 @@ say("Трешбот, ау", C, 704); idle()
 check(len(ASKED) == k + 1, 'денна межа на людину діє')
 A.PER_USER = old
 
-# ---------------- встряє в розмову ----------------
+# ---------------- влазить у розмову ----------------
 C = CH[4]
-A.BUTT_CHANCE = 1
+I.LULL = (0.15, 0.15)
 day = at(2027, 2, 2, 15, 0).timestamp()
-TALK = ["купив нову клаву", "яку?", "механічну, гучна як трактор", "ахах Петро оцінить", "сусіди вже оцінили", "дай послухати"]
+TALK = ["купив нову клаву", "яку?", "механічну, гучна як трактор", "ахах Петро оцінить", "сусіди вже оцінили!"]
 
 
-def chatter(cid, lines, now):
+def answer(**kw):
+    REPLY[0] = json.dumps(dict({'act': 'say', 'target': 3, 'quote': 'гучна як трактор', 'drafts': ['1', '2', '3'], 'score': 9,
+                                'text': 'Сусіди тепер теж у чаті, просто через стіну.', 'emoji': '🤣'}, **kw), ensure_ascii=False)
+
+
+def chatter(cid, lines, now, pause=0.0):
+    ids = []
     for i, s in enumerate(lines):
-        m = telebot.types.Message.de_json({"message_id": next(_mid), "date": 1, "chat": chat(cid), "from": user(702 + i % 2), "text": s})
-        if T.enabled(cid, 'butt'): A._listen(m, now + i)
-    idle()
+        mid = next(_mid)
+        ids.append(mid)
+        I.hear(telebot.types.Message.de_json({"message_id": mid, "date": 1, "chat": chat(cid), "from": user(702 + i % 2), "text": s}), now + i)
+        if pause: _real_sleep(pause)
+    wait(lambda: not any(t.name == 'butt-in' for t in threading.enumerate()))
+    A._minute.clear()
+    return ids
 
 
+def rest():
+    """Паузи минули: наступна спроба дозволена."""
+    I._not_before.clear(); I._talks.clear()
+    D._q("DELETE FROM cooldowns WHERE chat_id = %s", (C,)); D._q('DELETE FROM talk_days WHERE chat_id = %s', (C,))
+
+
+answer(); A._minute.clear(); A._cool_until = 0
 k = len(ASKED)
 chatter(C, TALK, day)
-check(len(ASKED) == k and C not in A._heard, 'спершу вимкнено: чат не слухає')
+check(len(ASKED) == k and C not in I._talks, 'спершу вимкнено: чат не слухає')
 check('Google' in press('chatset:butt', C, 701), 'під час увімкнення пояснює, що йде в Google')
-A._minute.clear(); n = len(CALLS)
-chatter(C, TALK, day)
-check(len(ASKED) == k + 1 and len(since(n, 'sendMessage')) == 1, 'вставляє одну репліку')
+n = len(CALLS)
+ids = chatter(C, TALK, day)
+m = since(n, 'sendMessage')
+check(len(ASKED) == k + 1 and len(m) == 1 and int(m[0]['reply_to_message_id']) == ids[2], 'одна репліка, відповіддю на смішне місце')
 t = ASKED[-1][1]['contents'][0]['parts'][0]['text']
-check('A: ' in t and 'B: ' in t and not re.search(r'Ім70|talk_|Петро', t), 'замість імен літери')
+check('1 A: ' in t and '2 B: ' in t and not re.search(r'Ім70|talk_|Петро', t), 'замість імен літери')
+check(ASKED[-1][1]['generationConfig']['responseSchema'] == I.SCHEMA, 'модель відповідає за формою')
 chatter(C, TALK, day + 600)
-check(len(ASKED) == k + 1, 'одразу вдруге не лізе')
-chatter(C, TALK[:3] + ["у мене бабуся в лікарні", "ой", "тримайся"], day + 4 * 3600)
-check(len(ASKED) == k + 1, 'у розмову про лікарню не лізе')
-A._heard.clear(); REPLY[0] = 'SKIP'; n = len(CALLS)
-chatter(C, TALK, day + 5 * 3600)
-check(len(ASKED) == k + 2 and not since(n, 'sendMessage'), 'SKIP від моделі означає тишу')
+chatter(C, TALK, day + 2 * 3600)
+check(len(ASKED) == k + 1, 'сказав своє, і три години не лізе')
+rest(); chatter(C, TALK, day + 4 * 3600)
+check('Сусіди тепер теж' in ASKED[-1][1]['system_instruction']['parts'][0]['text'] and len(since(n, 'sendMessage')) == 1,
+      'пам\'ятає, що вже казав, і не повторюється')
+k = len(ASKED)
+for lines, why in ((TALK[:3] + ["у мене бабуся в лікарні", "ой, тримайся!"], 'лікарня'), (["ок", "ага", "ясно", "ну ок", "добре"], 'нема зачіпки'),
+                   (TALK[:3], 'замало слів'), (TALK[:4] + ["мене вчора звільнили, що робити?"], 'приватне')):
+    rest(); chatter(C, lines, day)
+    check(len(ASKED) == k, f'мовчить: {why}')
+rest(); chatter(C, TALK, at(2027, 2, 3, 2, 0).timestamp())
+check(len(ASKED) == k, 'мовчить: ніч')
+rest(); answer(text='Клава гуде, а я сплю.')
+chatter(C, TALK + ["і ще одне?", "та годі!"], day, pause=0.05)
+check(len(ASKED) == k + 1, 'не перебиває: думає раз, коли всі замовкли')
+n = len(CALLS)
+for kw, why in (({'act': 'silent'}, 'модель не має жарту'), ({'score': 3}, 'слабкий жарт'), ({'quote': 'зелений крокодил'}, 'зачіпка вигадана'),
+                ({'target': 40}, 'такого рядка нема'), ({'text': 'Яка цікава розмова!'}, 'штамп'), ({'text': 'а' * 300}, 'задовгий'),
+                ({'text': "Нарешті в чаті хтось звучить, як мій хлів о п'ятій ранку."}, 'приклад із підказки'), ({'target': None}, 'не за формою')):
+    k = len(ASKED)
+    rest(); answer(**kw); chatter(C, TALK, day)
+    check(len(ASKED) == k + 1 and not since(n, 'sendMessage', 'setMessageReaction'), f'мовчить: {why}')
+k = len(ASKED)
+rest(); REPLY[0] = 'це не JSON'; chatter(C, TALK, day)
+check(len(ASKED) == k + 1 and not since(n, 'sendMessage', 'setMessageReaction'), 'мовчить: не JSON')
+D._q("DELETE FROM ai_usage WHERE scope = %s", (f'b:{C}',))
+rest(); answer(act='react', score=6); chatter(C, TALK, day)
+r = since(n, 'setMessageReaction')
+check(not since(n, 'sendMessage') and len(r) == 1 and json.loads(r[0]['reaction'])[0]['emoji'] == '🤣', 'іноді вистачає реакції')
+rest(); answer(text='Запізнілий дотеп про трактор.')
+k, real = len(ASKED), I.compose
+
+
+def slow(*a):
+    I._count[C] += I.LATE
+    return real(*a)
+
+
+I.compose = slow; chatter(C, TALK, day); I.compose = real
+check(len(ASKED) == k + 1 and not since(n, 'sendMessage'), 'мовчить: розмова пішла далі')
+rest(); answer(text='Скажи трактору, хай паркується біля корита.')
+D._q("DELETE FROM ai_usage WHERE scope = %s", (f'b:{C}',)); I.TRIES_PER_DAY, old = 1, I.TRIES_PER_DAY
+chatter(C, TALK, day)
+check(len(since(n, 'sendMessage')) == 1, 'після пауз знову вставляє слово')
+k = len(ASKED); rest(); chatter(C, TALK, day)
+check(len(ASKED) == k, 'денна межа спроб діє')
+I.TRIES_PER_DAY = old
+mine = next(reversed(A._mine))[1]
+REPLY[0] = 'та хрю'
+say("ахах, та ти що", C, 702, reply_to=mine, reply_text='Скажи трактору'); idle()
+check('Скажи трактору' in ASKED[-1][1]['contents'][0]['parts'][0]['text'], 'відповіли хряку, і він тримає розмову далі')
+check(not any(w in x for x in LOG for w in ('клаву', 'трактор')), 'у лозі нема слів із чату')
+
+# перевірка справжнього ШІ після деплою: раз, лише в лог
+I.CHECK_WAIT = I.CHECK_PAUSE = 0
+D._q("DELETE FROM event_gifts_sent WHERE gift_key = %s", (f'ai_check:{I.CHECK}',))
+answer(); A._minute.clear()
+k, n = len(ASKED), len(CALLS)
+I.selfcheck()
+check(wait(lambda: any('ШІ перевірено, збоїв: 0' in x for x in LOG)) and len(ASKED) == k + 1 + len(I.SAMPLES), 'перевірка після деплою пройшла всі зразки')
+I.selfcheck(); _real_sleep(0.3)
+check(len(ASKED) == k + 1 + len(I.SAMPLES) and not since(n, 'sendMessage'), 'вдруге не йде, у чати нічого не пише')
 
 # ---------------- хроніка ----------------
 C = CH[5]

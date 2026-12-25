@@ -11487,10 +11487,10 @@ def spam_handler(message):
 
 
 def talk_back(message):
-    """🐽 Бот слухає звичайні повідомлення: обіцянки, звертання до нього, розмова (promises.py, pig_ai.py)."""
+    """🐽 Бот слухає звичайні повідомлення: обіцянки, звертання до нього, розмова (promises.py, pig_ai.py, butt_in.py)."""
     try:
-        if not promises.hear(message):
-            pig_ai.hear(message)
+        if not promises.hear(message) and not pig_ai.hear(message):
+            butt_in.hear(message)
     except Exception as e:
         logger.error(f"❌ talk_back: {e}", exc_info=True)
 
@@ -11883,9 +11883,11 @@ party_games.setup(bot)
 import chat_talk
 import promises
 import pig_ai
+import butt_in
 import chronicle
 promises.setup(bot)
 pig_ai.setup(bot)
+butt_in.setup(bot)
 chronicle.setup(bot)
 
 
@@ -13737,6 +13739,7 @@ def run_bot_with_retry():
     update_posts.start(bot)
     newyear_night.start(bot)  # 🎆 пости новорічної ночі рівно за часом
     chat_talk.start([promises.tick, chronicle.tick])  # 🐽 питання про обіцянки, хроніка о 20:30
+    butt_in.selfcheck()  # 🧪 раз після оновлення пробує справжній ШІ, результат у лозі
     farm.install_counter(bot)
     farm.start()  # 🧰 мандри, пологи, рейди малих, прострочені дуелі, лічильник команд
     # 🎉 Ігри чату, які обірвались перезапуском, тривають далі
