@@ -11316,7 +11316,7 @@ def check_event_random_drop(user_id, chat_id, event_type, action_name):
                         if event_type == 'easter':
                             items = ['🥚 Великоднє яйце', '🐰 Золоте яйце', '🌷 Квітку', '🍫 Шоколадного зайця']
                             item = random.choice(items)
-                            bot.send_message(chat_id, f"""🎁 **ТИ ЗНАЙШОВ {item.upper()}!**
+                            bot.send_message(chat_id, f"""🎁 **ТИ ЗНАЙШОВ {item}!**
 
 Під час {action_name} ти помітив щось блискуче...
 Це виявився {item}!
@@ -11325,7 +11325,7 @@ def check_event_random_drop(user_id, chat_id, event_type, action_name):
                         elif event['event_type'] == 'valentine':
                             items = ['💘 Сердечко', '🌹 Троянду', '💌 Листівку', '🍫 Шоколадку']
                             item = random.choice(items)
-                            bot.send_message(chat_id, f"""🎁 **ТИ ЗНАЙШОВ {item.upper()}!**
+                            bot.send_message(chat_id, f"""🎁 **ТИ ЗНАЙШОВ {item}!**
 
 Під час {action_name} ти помітив щось романтичне...
 Це виявилось {item}!
@@ -11334,7 +11334,7 @@ def check_event_random_drop(user_id, chat_id, event_type, action_name):
                         elif event_type == 'christmas':
                             items = ['❄️ Сніжинку', '🎄 Ялинкову іграшку', '🎅 Різдвяну шкарпетку', '🌟 Вифлеємську зірку']
                             item = random.choice(items)
-                            bot.send_message(chat_id, f"""🎁 **ТИ ЗНАЙШОВ {item.upper()}!**
+                            bot.send_message(chat_id, f"""🎁 **ТИ ЗНАЙШОВ {item}!**
 
 Під час {action_name} ти помітив щось святкове...
 Це виявилась {item}!
@@ -11343,7 +11343,7 @@ def check_event_random_drop(user_id, chat_id, event_type, action_name):
                         elif event_type == 'halloween':
                             items = ['🎃 Гарбуз', '👻 Привид', '🍬 Цукерку', '🦇 Казана']
                             item = random.choice(items)
-                            bot.send_message(chat_id, f"""🎁 **ТИ ЗНАЙШОВ {item.upper()}!**
+                            bot.send_message(chat_id, f"""🎁 **ТИ ЗНАЙШОВ {item}!**
 
 Під час {action_name} ти помітив щось моторошне...
 Це виявився {item}!
