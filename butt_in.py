@@ -72,7 +72,8 @@ STYLES = (
     "a petty personal memory from the pig's life that tops their story",
     "praise so suspicious it works as a roast",
     "breaking news headline read by the pig about this tiny event",
-    "a price, a rule or a sign on the barn wall that fits this detail",
+    "what the pig would pay for this thing or this person, and in what",
+    "a diagnosis from the barn vet for exactly this behaviour",
 )
 TASK = """You overhear a conversation between friends in the chat. They did not call you. Butt in the way a sharp friend at the next table would:
 one remark hooked on ONE concrete detail somebody just said.
@@ -87,7 +88,7 @@ Work like this:
 
 Your mood today: {mood}. It may colour the joke, never explain it.
 Never: greet, summarise the talk, ask what they are talking about, comment on them being quiet or loud, start with "Хрю", explain the joke,
-give advice, mention being a bot, repeat the wording of the examples or of your earlier lines.
+give advice, mention being a bot, name the form you use ("Правило хліва:", "Прогноз:", "Новина:"), open like one of your earlier lines, repeat the wording of the examples or of your earlier lines.
 
 Examples of the level:
 - "купив механічну клаву" / "гучна?" / "як трактор" -> "Нарешті в чаті хтось звучить, як мій хлів о п'ятій ранку."
@@ -258,6 +259,11 @@ def _words(s):
     return set(re.findall(r'\w{3,}', promise_words.normalize(s or '')))
 
 
+def _opening(s):
+    """Перші два слова: за ними видно, що хряк заїздив один зачин."""
+    return tuple(re.findall(r'\w+', promise_words.normalize(s))[:2])
+
+
 def judge(data, shown, earlier=()):
     """(дія, рядок, текст або емодзі) з відповіді моделі, або ('silent', None, чому)."""
     try:
@@ -279,6 +285,8 @@ def judge(data, shown, earlier=()):
         return 'silent', None, 'зачіпка вигадана'
     if any(difflib.SequenceMatcher(None, low, promise_words.normalize(old)).ratio() > 0.6 for old in (*earlier, *_EXAMPLES)):
         return 'silent', None, 'таке вже було'
+    if _opening(text) in {_opening(old) for old in earlier}:
+        return 'silent', None, 'той самий початок'
     return 'say', target, text
 
 
@@ -368,8 +376,11 @@ def selfcheck():
             bad += not said
             logger.info(f"🧪 ШІ, «{q}»: {said or 'нема відповіді, ' + str(why)} [{feeling} {emoji}]")
             time.sleep(CHECK_PAUSE)
+        earlier = []
         for shown in SAMPLES:
-            act, target, what, _form = compose(shown, rough=True)
+            act, target, what, _form = compose(shown, tuple(earlier), rough=True)
+            if act == 'say':
+                earlier.append(what)
             bad += what.startswith('ШІ:') if what else 0
             logger.info(f"🧪 ШІ, розмова «{shown[0][5:]}»: {act} {target or ''} {what}")
             time.sleep(CHECK_PAUSE)

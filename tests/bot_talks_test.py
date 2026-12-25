@@ -141,7 +141,7 @@ CH = [-70001, -70002, -70003, -70004, -70005, -70006, -70007, -70008]
 M._tables(); I._tables()
 P._tables(); A._tables(); H._tables(); T.init_tables(); UP.init_tables()
 for c in CH:
-    for t in ('promises', 'promise_score', 'talk_days', 'chat_settings', 'cooldowns', 'chronicle_marks', 'hryaky', 'user_stats', 'bot_chats', 'ai_bond', 'ai_styles', 'user_currencies'):
+    for t in ('promises', 'promise_score', 'talk_days', 'chat_settings', 'cooldowns', 'chronicle_marks', 'hryaky', 'user_stats', 'bot_chats', 'ai_bond', 'ai_styles', 'user_currencies', 'daily_quests'):
         D._q(f'DELETE FROM {t} WHERE chat_id = %s', (c,))
 D._q('DELETE FROM ai_usage')
 D._q('DELETE FROM user_languages WHERE user_id BETWEEN 700 AND 799')
@@ -612,6 +612,10 @@ say("ахах, та ти що", C, 702, reply_to=mine, reply_text='Скажи т
 check('Скажи трактору' in ASKED[-1][1]['contents'][0]['parts'][0]['text'], 'відповіли хряку, і він тримає розмову далі')
 check(not any(w in x for x in LOG for w in ('клаву', 'трактор')), 'у лозі нема слів із чату')
 
+one = {'act': 'say', 'target': 1, 'quote': 'трактор', 'score': 9, 'text': 'Правило хліва: трактор спить у ліжку.', 'emoji': '🤣'}
+check(I.judge(one, ['1 A: трактор'], ('Клава гуде.',))[0] == 'say'
+      and I.judge(one, ['1 A: трактор'], ('Правило хліва, три роки їси сміття, і сам уже як коритце.',))[2] == 'той самий початок', 'не починає двічі однаково')
+
 # перевірка справжнього ШІ після деплою: раз, лише в лог
 I.CHECK_WAIT = I.CHECK_PAUSE = 0
 D._q("DELETE FROM event_gifts_sent WHERE gift_key = %s", (f'ai_check:{I.CHECK}',))
@@ -827,7 +831,7 @@ os.environ.pop('GEMINI_API_KEY')
 check(not errors, f'помилок у лозі нема {errors[:3] or ""}')
 
 for c in CH:
-    for t in ('promises', 'promise_score', 'talk_days', 'chat_settings', 'cooldowns', 'chronicle_marks', 'hryaky', 'user_stats', 'bot_chats', 'ai_bond', 'ai_styles', 'user_currencies'):
+    for t in ('promises', 'promise_score', 'talk_days', 'chat_settings', 'cooldowns', 'chronicle_marks', 'hryaky', 'user_stats', 'bot_chats', 'ai_bond', 'ai_styles', 'user_currencies', 'daily_quests'):
         D._q(f'DELETE FROM {t} WHERE chat_id = %s', (c,))
 print('ALL OK' if not fails else f'FAILED: {len(fails)}', flush=True)
 os._exit(1 if fails else 0)
