@@ -34,7 +34,7 @@ MODEL = os.environ.get('GEMINI_MODEL') or 'gemini-3.5-flash-lite'
 SPARE = 'gemini-3.1-flash-lite'
 TRIES = ((0, MODEL), (2, MODEL), (0, SPARE))    # (пауза, модель)
 TIMEOUT = 12
-PER_USER, PER_CHAT, PER_DAY, PER_MINUTE = 20, 80, 300, 10
+PER_USER, PER_CHAT, PER_DAY, PER_MINUTE = 60, 150, 300, 10
 COOL_429, COOL_ERROR = 600, 60
 MAX_IN, MAX_OUT = 500, 400
 
