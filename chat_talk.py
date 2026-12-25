@@ -18,12 +18,12 @@ import update_posts
 
 logger = logging.getLogger(__name__)
 
-PER_DAY = 3
+PER_DAY = 4
 GAP = 3600
 HOURS = (10, 22)         # з 10:00 до 21:59
 TICK = 60
 
-OPT_IN = ('butt',)       # вимкнено, доки адмін сам не ввімкне
+OPT_IN = ('butt', 'ctx') # вимкнено, доки адмін сам не ввімкне
 
 
 def _zone():

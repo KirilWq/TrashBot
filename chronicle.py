@@ -1,6 +1,7 @@
 """
 📰 Хроніка свинарника: раз на день, ввечері, жовта преса про те, що сталось у грі цього чату.
 
+- Щодня інший жанр: кримінал, спорт, погода, серіал. Пише розумніша модель, якщо Google її ще дає.
 - Факти лише з бази: порівнюємо кожного хряка й лічильники гравця з тим, що було в минулому випуску
   (таблиця chronicle_marks). Нічого не сталось, то й випуску нема.
 - Модель отримує факти з номерами замість імен: {1}, {2}. Імена підставляємо в себе, вже після відповіді.
@@ -27,6 +28,16 @@ LANG_NAME = {'uk': 'Ukrainian', 'en': 'English', 'ru': 'Russian'}
 
 TITLES = {'uk': "📰 Хроніка свинарника", 'en': "📰 Barn Chronicle", 'ru': "📰 Хроника свинарника"}
 # Готові фрази: коли ШІ нема. {p} це хряк і хазяїн, {n} число, {w} вага
+GENRES = (
+    ({'uk': "кримінал", 'en': "crime desk", 'ru': "криминал"}, "a crime report: suspects, evidence, the investigation is stuck in mud"),
+    ({'uk': "спорт", 'en': "sports", 'ru': "спорт"}, "an overexcited sports broadcast from the barn arena"),
+    ({'uk': "прогноз погоди", 'en': "weather", 'ru': "прогноз погоды"}, "a weather forecast where every fact is a front, a storm or a pressure change"),
+    ({'uk': "серіал, нова серія", 'en': "soap opera, new episode", 'ru': "сериал, новая серия"}, "a teaser for tonight's episode of a melodramatic soap opera"),
+    ({'uk': "світське життя", 'en': "high society", 'ru': "светская жизнь"}, "a snobbish high-society column about barn aristocracy"),
+    ({'uk': "дика природа", 'en': "wildlife", 'ru': "дикая природа"}, "a whispering wildlife documentary narrator watching pigs"),
+    ({'uk': "економіка", 'en': "economy", 'ru': "экономика"}, "a panicking market report where kilograms and coins are the stock exchange"),
+    ({'uk': "скарги мешканців", 'en': "residents' complaints", 'ru': "жалобы жильцов"}, "petty complaints from barn residents to the management"),
+)
 LINES = {
     'down': {'uk': ("{p} схуд на {n} кг. Каже, що так і було задумано.", "Мінус {n} кг за {p}. Корито в шоці."),
              'en': ("{p} lost {n} kg. Claims it was the plan all along.", "{p} is down {n} kg. The trough is in shock."),
@@ -49,6 +60,9 @@ LINES = {
     'boss': {'uk': ("{p} лупить боса, вже {n} урону. Бос пише скаргу.",),
              'en': ("{p} is beating up the boss, {n} damage so far. The boss is filing a complaint.",),
              'ru': ("{p} лупит босса, уже {n} урона. Босс пишет жалобу.",)},
+    'kids': {'uk': ("{p} знову з приплодом. Малих за випуск: {n}. Пелюшки скінчились.",),
+             'en': ("{p} has offspring again. Little ones this issue: {n}. The barn is out of nappies.",),
+             'ru': ("{p} снова с приплодом. Малых за выпуск: {n}. Пелёнки кончились.",)},
     'hungry': {'uk': ("{p} сидить голодний. Днів без корму: {n}. Сусіди вже ховають взуття.",),
                'en': ("{p} is starving. Days without food: {n}. The neighbours are hiding their shoes.",),
                'ru': ("{p} сидит голодный. Дней без корма: {n}. Соседи уже прячут обувь.",)},
@@ -58,10 +72,10 @@ FACTS = {
     'down': "pig {p} lost {n} kg", 'up': "pig {p} gained {n} kg and now weighs {w} kg",
     'casino': "the owner of pig {p} lost at the casino, times: {n}", 'luck': "the owner of pig {p} won at the casino, times: {n}",
     'duel': "pig {p} won duels, count: {n}", 'beaten': "pig {p} lost duels, count: {n}",
-    'boss': "pig {p} dealt {n} damage to the boss", 'hungry': "pig {p} has not been fed, days: {n}",
+    'boss': "pig {p} dealt {n} damage to the boss", 'kids': "pig {p} became a parent, newborn piglets: {n}", 'hungry': "pig {p} has not been fed, days: {n}",
 }
 TASK = """You are now the editor of the barn's yellow press. Write today's issue in {lang}: two to four short sentences of gossip, under 500 characters,
-in the tone of a trashy tabloid about pigs. Use ONLY the facts below. Never add an event, a number, a reason presented as fact, or a person.
+in the tone of a trashy tabloid about pigs. Today's form: {genre}. One sharp image per pig, no filler. Use ONLY the facts below. Never add an event, a number, a reason presented as fact, or a person.
 Pigs are given as tokens like {{1}}. Copy a token exactly wherever you mention that pig, and write it so the sentence works
 when a name in the nominative case replaces it. Mention every token once. No headline, no list."""
 
@@ -128,6 +142,9 @@ def facts(chat_id, state, marks, now):
     best('beaten', {u: d['duels_lost'] for u, d in diff.items()})
     best('up', {u: d['weight'] for u, d in diff.items() if d['weight'] >= big(u)})
     best('boss', boss)
+    best('kids', {int(r[0]): int(r[1]) for r in _db._q(
+        'SELECT user_id, COUNT(*) FROM children WHERE chat_id = %s AND born_at >= %s GROUP BY user_id',
+        (chat_id, since), fetch='all') or [] if r[0]})
     if found:   # сам голод без подій не новина: інакше покинутий чат отримував би її щодня
         days = {u: int((now - s['last_feed']) // 86400) for u, s in state.items() if s['last_feed'] and s['feeds'] >= 3}
         best('hungry', {u: n for u, n in days.items() if 2 <= n <= 7})
@@ -144,7 +161,12 @@ def _simple(found, state, lang):
                        for kind, uid, n in found)
 
 
-def _written(chat_id, found, state, lang):
+def genre(chat_id, now):
+    """Жанр на цей вечір: по колу, у кожного чату зі свого місця."""
+    return GENRES[(chat_talk.kyiv(now).toordinal() + abs(chat_id)) % len(GENRES)]
+
+
+def _written(chat_id, found, state, lang, style=GENRES[0]):
     """Випуск від ШІ або None, якщо його нема чи він щось вигадав."""
     if not pig_ai.ready() or not pig_ai.allowed(chat_id):
         return None
@@ -154,7 +176,8 @@ def _written(chat_id, found, state, lang):
             ids.append(uid)
     token = {uid: '{%d}' % (i + 1) for i, uid in enumerate(ids)}
     lines = [FACTS[kind].format(p=token[uid], n=n, w=state[uid]['weight']) for kind, uid, n in found]
-    out, _why = pig_ai.ask(pig_ai.PERSONA + TASK.format(lang=LANG_NAME[lang]), 'Facts:\n- ' + '\n- '.join(lines), temperature=0.9)
+    out, _why = pig_ai.ask(pig_ai.PERSONA + TASK.format(lang=LANG_NAME[lang], genre=style[1]),
+                            'Facts:\n- ' + '\n- '.join(lines), smart=True, rough=_db.chat_setting(chat_id, 'offensive'))
     text = check(out, lines, len(ids))
     if not text:
         return None
@@ -192,8 +215,11 @@ def issue(chat_id, now):
     if len(found) < MIN_FACTS:
         return None
     lang = chat_talk.chat_lang(chat_id)
-    body = _written(chat_id, found, state, lang) or _simple(found, state, lang)
-    return f"{TITLES[lang]}\n\n{body}"
+    style = genre(chat_id, now)
+    body = _written(chat_id, found, state, lang, style)
+    if body:
+        return f"{TITLES[lang]}: {style[0][lang]}\n\n{body}"
+    return f"{TITLES[lang]}\n\n{_simple(found, state, lang)}"
 
 
 def tick(now):

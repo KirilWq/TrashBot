@@ -79,7 +79,7 @@ logging.getLogger().setLevel(logging.INFO)     # інакше перевірки
 import bot as B
 import db as D
 import i18n
-import chat_talk as T, promise_words as W, call_words as K, promises as P, pig_ai as A, butt_in as I, chronicle as H, update_posts as UP
+import pig_brain as M, chat_talk as T, promise_words as W, call_words as K, promises as P, pig_ai as A, butt_in as I, chronicle as H, update_posts as UP
 B.bot.threaded = False
 errors.clear()
 fails = []
@@ -137,10 +137,11 @@ KYIV = T.KYIV
 def at(*a): return datetime(*a, tzinfo=KYIV)
 
 
-CH = [-70001, -70002, -70003, -70004, -70005, -70006, -70007]
+CH = [-70001, -70002, -70003, -70004, -70005, -70006, -70007, -70008]
+M._tables(); I._tables()
 P._tables(); A._tables(); H._tables(); T.init_tables(); UP.init_tables()
 for c in CH:
-    for t in ('promises', 'promise_score', 'talk_days', 'chat_settings', 'cooldowns', 'chronicle_marks', 'hryaky', 'user_stats', 'bot_chats'):
+    for t in ('promises', 'promise_score', 'talk_days', 'chat_settings', 'cooldowns', 'chronicle_marks', 'hryaky', 'user_stats', 'bot_chats', 'ai_bond', 'ai_styles', 'user_currencies'):
         D._q(f'DELETE FROM {t} WHERE chat_id = %s', (c,))
 D._q('DELETE FROM ai_usage')
 D._q('DELETE FROM user_languages WHERE user_id BETWEEN 700 AND 799')
@@ -404,8 +405,13 @@ REPLY = ['Хрю — сам такий. Глянь https://evil.example і @some
 
 
 class G:
-    def __init__(s): s.status_code = FAILS.pop(0) if FAILS else REPLY[1]
-    def json(s): return {"candidates": [{"content": {"parts": [{"text": REPLY[0]}]}}]} if REPLY[0] else {"promptFeedback": {"blockReason": "SAFETY"}}
+    def __init__(s):
+        s.status_code, s.text = FAILS.pop(0) if FAILS else REPLY[1], 'quota PerDay secret-key-123'
+        s.blocked = s.status_code == 'SAFETY'
+        if s.blocked: s.status_code = 200
+    def json(s):
+        if s.blocked: return {"candidates": [{"finishReason": "SAFETY", "safetyRatings": [{"category": "HARM_CATEGORY_HARASSMENT", "blocked": True}]}]}
+        return {"candidates": [{"content": {"parts": [{"text": REPLY[0]}]}}]}
 
 
 class FakeRequests:
@@ -474,7 +480,10 @@ n = len(CALLS)
 say("Трешбот, ау", C, 702); idle()
 say("Трешбот, ау", C, 702); idle()
 msgs = [p['text'] for p in since(n, 'sendMessage')]
-check(len(msgs) == 1 and msgs[0] in A.FULL and len(ASKED) == k + 1, 'ліміт: одна фраза, далі тиша й пауза')
+check(len(msgs) == 1 and msgs[0] in A.FULL and len(ASKED) == k + 2, 'ліміт: одна фраза, кожна модель пробувана раз, далі пауза')
+check([json.loads(p['reaction'])[0]['emoji'] for p in since(n, 'setMessageReaction')] == ['😴'], 'ліміт: замість тиші реакція')
+check(A._model_cool[A.MODEL] > time.time() + 600, 'денна межа Google: модель відпочиває довше')
+A._model_cool.clear()
 A._cool_until = 0; REPLY[1] = 0
 n = len(CALLS)
 say("Трешбот, ау", C, 702); idle()
@@ -482,6 +491,7 @@ say("Трешбот, ау", C, 702); idle()
 msgs = [p['text'] for p in since(n, 'sendMessage')]
 check(len(msgs) == 1 and msgs[0] in A.BUSY and any('TimeoutError' in x for x in LOG) and not any('secret' in x for x in LOG),
       'збій: одна фраза замість помилки, у лозі нема ключа')
+check([json.loads(p['reaction'])[0]['emoji'] for p in since(n, 'setMessageReaction')] == ['🥱'], 'збій: друге звертання отримує реакцію, а не тишу')
 A._cool_until = 0; A._minute.clear(); REPLY[:] = ['хрю', 200]
 k, n = len(ASKED), len(CALLS)
 FAILS[:] = [503, 503]
@@ -537,9 +547,10 @@ check(len(ASKED) == k + 1 and len(m) == 1 and int(m[0]['reply_to_message_id']) =
 t = ASKED[-1][1]['contents'][0]['parts'][0]['text']
 check('1 A: ' in t and '2 B: ' in t and not re.search(r'Ім70|talk_|Петро', t), 'замість імен літери')
 check(ASKED[-1][1]['generationConfig']['responseSchema'] == I.SCHEMA, 'модель відповідає за формою')
+check(A.SMART in ASKED[-1][0], 'для розмови береться розумніша модель')
 chatter(C, TALK, day + 600)
-chatter(C, TALK, day + 2 * 3600)
-check(len(ASKED) == k + 1, 'сказав своє, і три години не лізе')
+chatter(C, TALK, day + 3600)
+check(len(ASKED) == k + 1, 'сказав своє, і дві години не лізе')
 rest(); chatter(C, TALK, day + 4 * 3600)
 check('Сусіди тепер теж' in ASKED[-1][1]['system_instruction']['parts'][0]['text'] and len(since(n, 'sendMessage')) == 1,
       'пам\'ятає, що вже казав, і не повторюється')
@@ -554,7 +565,7 @@ rest(); answer(text='Клава гуде, а я сплю.')
 chatter(C, TALK + ["і ще одне?", "та годі!"], day, pause=0.05)
 check(len(ASKED) == k + 1, 'не перебиває: думає раз, коли всі замовкли')
 n = len(CALLS)
-for kw, why in (({'act': 'silent'}, 'модель не має жарту'), ({'score': 3}, 'слабкий жарт'), ({'quote': 'зелений крокодил'}, 'зачіпка вигадана'),
+for kw, why in (({'act': 'silent'}, 'модель не має жарту'), ({'score': 3}, 'слабкий жарт'), ({'score': 5, 'emoji': 'x'}, 'середній жарт без реакції'), ({'quote': 'зелений крокодил'}, 'зачіпка вигадана'),
                 ({'target': 40}, 'такого рядка нема'), ({'text': 'Яка цікава розмова!'}, 'штамп'), ({'text': 'а' * 300}, 'задовгий'),
                 ({'text': "Нарешті в чаті хтось звучить, як мій хлів о п'ятій ранку."}, 'приклад із підказки'), ({'target': None}, 'не за формою')):
     D._q("DELETE FROM ai_usage WHERE scope = %s", (f'b:{C}',))
@@ -598,9 +609,139 @@ D._q("DELETE FROM event_gifts_sent WHERE gift_key = %s", (f'ai_check:{I.CHECK}',
 answer(); A._minute.clear()
 k, n = len(ASKED), len(CALLS)
 I.selfcheck()
-check(wait(lambda: any('ШІ перевірено, збоїв: 0' in x for x in LOG)) and len(ASKED) == k + 1 + len(I.SAMPLES), 'перевірка після деплою пройшла всі зразки')
+check(wait(lambda: any('ШІ перевірено, збоїв: 0' in x for x in LOG)) and len(ASKED) == k + len(I.ASKS) + len(I.SAMPLES), 'перевірка після деплою пройшла всі зразки')
 I.selfcheck(); _real_sleep(0.3)
-check(len(ASKED) == k + 1 + len(I.SAMPLES) and not since(n, 'sendMessage'), 'вдруге не йде, у чати нічого не пише')
+check(len(ASKED) == k + len(I.ASKS) + len(I.SAMPLES) and not since(n, 'sendMessage'), 'вдруге не йде, у чати нічого не пише')
+
+# ---------------- мізки: гра, імена, настрій, ставлення, нитка розмови ----------------
+C = CH[7]
+ask_json = lambda **kw: REPLY.__setitem__(0, json.dumps(dict({'drafts': ['а', 'б', 'в'], 'text': 'хрю', 'feeling': 0, 'react': ''}, **kw), ensure_ascii=False))
+
+
+def fresh():
+    A._minute.clear(); A._model_cool.clear(); A._cool_until = 0
+
+
+def prompt(): return ASKED[-1][1]['contents'][0]['parts'][0]['text']
+
+
+def talk_to(text, uid=702, **kw):
+    """Каже боту й вертає, що він відповів."""
+    fresh(); n = len(CALLS)
+    say(text, C, uid, **kw); idle()
+    return [p['text'] for p in since(n, 'sendMessage')]
+
+
+def add_pig(uid, name, w, fed=3600, coins=50):
+    D._q("""INSERT INTO hryaky (key, user_id, chat_id, username, name, weight, last_feed, feed_count, max_weight, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 9, %s, 1)""", (f'{C}_{uid}', uid, C, f'@talk_{uid}', name, w, int(time.time()) - fed, w))
+    D._q('INSERT INTO user_currencies (user_id, chat_id, coins, level) VALUES (%s, %s, %s, 4)', (uid, C, coins))
+
+
+add_pig(702, 'Борис', 300, coins=77); add_pig(703, 'Зефір', 900, fed=5 * 86400); add_pig(704, 'сало', 10)
+ask_json(text='На троні {2p}, а {1p} хай доїдає. Команда /feed у поміч.', react='👑', feeling=0)
+got = talk_to('бот, хто тут найжирніший, Борис чи Зефіра хряк?')
+check(got == ['На троні Зефір, а Борис хай доїдає. Команда /feed у поміч.'] or got == ['На троні сало, а Борис хай доїдає. Команда /feed у поміч.'], f'номери стали кличками: {got}')
+t = prompt()
+check('300 kg' in t and '900 kg' in t and '77 coins' in t and 'not fed for 5 days' in t and '/trip' in t, 'модель знає вагу, монети, голод і команди')
+check(not re.search('Борис|Зефір|talk_|Ім70|702|703', t), 'імен, кличок і id у запиті нема')
+check('Luck, already drawn' in t and 'Your mood today' in t, 'є жереб і настрій')
+talk_to('бот, просто поговоримо про хмари')
+check('900 kg' not in prompt() and 'Real commands' not in prompt() and '300 kg' in prompt(), 'у балачці чужі цифри не заважають')
+talk_to('бот, сало смачне?')
+check('сало смачне' in prompt(), 'звичайне слово не плутає з кличкою')
+ask_json(text='Там {9} сидить.')
+check(talk_to('бот, хто?')[0] in A.DODGE, 'вигаданий гравець не проходить')
+ask_json(text='Тисни /megafeed і буде тобі каша')
+check(talk_to('бот, що робити?') == ['Тисни /help і буде тобі каша'], 'вигадана команда стає /help')
+check(talk_to('бот, скажи {2p} і {7}') and '{7}' not in prompt(), 'номери в тексті людини нічого не підставляють')
+
+M.forget(C); ask_json(text='Мій хвіст і то довший за цю історію.')
+talk_to('бот, я купив штангу')
+talk_to('бот, і що скажеш?', uid=703)
+t = prompt()
+check('я купив штангу' in t and 'You: Мій хвіст і то довший' in t, 'пам\'ятає нитку розмови, і чужу репліку до бота теж')
+check(not re.search('Ім70|{u', t) and re.search(r'\{\d\}: бот, я купив штангу', t), 'у нитці замість людей номери')
+M._turns[C] = type(M._turns[C])([(time.time() - M.TURN_TTL - 5, u, x) for _a, u, x in M._turns[C]], maxlen=M.TURNS)
+talk_to('бот, ку')
+check('штангу' not in prompt(), 'за пів години забуває')
+check(not any('штанг' in str(r) for tb in ('ai_bond', 'ai_styles', 'ai_usage') for r in D._q(f'SELECT * FROM {tb}', fetch='all') or []), 'слів людей у базі нема')
+
+FAILS[:] = ['SAFETY']; ask_json(text='Добре, скажу м\'яко.')
+k = len(ASKED)
+check(talk_to('бот, ти лох') == ["Добре, скажу м'яко."] and len(ASKED) == k + 2 and A.SOFTER in ASKED[-1][1]['system_instruction']['parts'][0]['text'], 'Google заблокував жарт: друга спроба м\'якша')
+FAILS[:] = ['SAFETY'] * 3
+check(talk_to('бот, ти лох')[0] in A.DODGE and A._cool_until == 0, 'тричі заблокував: відмазка, і ШІ не вимикається')
+check(any('блок SAFETY HARASSMENT' in x for x in LOG), 'у лозі видно, що саме заблоковано')
+n = len(CALLS); say('бот, а я?', C, 703); idle()
+check(since(n, 'sendMessage')[-1]['text'] == "Добре, скажу м'яко.", 'наступна людина одразу отримує відповідь')
+FAILS[:] = [400]
+talk_to('бот, ку')
+check('thinkingConfig' in ASKED[-2][1]['generationConfig'] and 'thinkingConfig' not in ASKED[-1][1]['generationConfig'], '400: пробує без зайвих налаштувань')
+level = lambda: {x['category'][14:]: x['threshold'] for x in ASKED[-1][1]['safetySettings']}
+check(level()['HARASSMENT'] == 'BLOCK_NONE' and level()['HATE_SPEECH'] == 'BLOCK_MEDIUM_AND_ABOVE', 'лайку в жартах можна, ворожнечу ні')
+D.set_chat_setting(C, 'offensive', False); talk_to('бот, ку')
+check(level()['HARASSMENT'] == 'BLOCK_ONLY_HIGH', 'де образливе вимкнено, там і ШІ чемніший')
+D.set_chat_setting(C, 'offensive', True)
+
+D._q('DELETE FROM ai_bond WHERE chat_id = %s', (C,))
+ask_json(feeling=-2)
+for _ in range(4): talk_to('бот, ти дурень')
+check(M.bond(C, 702) == (-8, 4), f'за образи дметься: {M.bond(C, 702)}')
+talk_to('бот, ку'); check('sworn enemy' in prompt(), 'і модель про це знає')
+ask_json(feeling=99)
+for _ in range(3): talk_to('бот, ти золото', uid=703)
+check(M.bond(C, 703)[0] == 6 and M.bond(C, 703, time.time() + 4 * 86400)[0] == 2, 'дружба росте не швидше двох балів і потроху вивітрюється')
+n = len(CALLS); say('/mood', C, 703)
+v = since(n, 'sendMessage')[-1]['text']
+check('Улюбленець: Ім703' in v and 'Ворог хліва: Ім702' in v and '🤝 Ти для нього свій' in v, f'/mood: {v!r}')
+check(all(not re.search('[іїєґ]' if l == 'ru' else '[а-яіїєґ]', re.sub(r'Ім70\d', '', M.mood_view(C, 703, l)), re.I) for l in ('en', 'ru')), '/mood трьома мовами')
+check(all(set(x[0]) == set(i18n.LANGS) for x in (*M.MOODS.values(), *H.GENRES)) and all(set(x[1]) == set(i18n.LANGS) for x in M.BONDS) and all(set(x) == set(i18n.LANGS) for x in M.MOOD_TEXT.values()), 'настрої й жанри трьома мовами')
+check(not any('—' in t for x in M.MOODS.values() for t in x[0].values()), 'у настроях нема довгих тире')
+days = [f'{d:%Y-%m-%d}' for d in (datetime(2027, 1, 1) + __import__('datetime').timedelta(days=i) for i in range(200))]
+row = [M.mood(C, d) for d in days]
+check(all(a != b for a, b in zip(row, row[1:])) and set(row) == set(M.MOODS), 'настрій щодня інший')
+
+ask_json(react='🔥'); A.REACT_CHANCE, old = 1, A.REACT_CHANCE
+n = len(CALLS); talk_to('бот, глянь')
+check(json.loads(since(n, 'setMessageReaction')[0]['reaction'])[0]['emoji'] == '🔥', 'інколи ставить і реакцію')
+A.REACT_CHANCE = old
+check(A.parse('{"drafts": ["а"], "text": "каже \\"хрю\\" і", "fee') == ('каже "хрю" і', 0, '') and A.parse('[1]') == ('[1]', 0, '') and A.parse('{"text": 5, "drafts": ["d"]}')[0] == 'd', 'обірвану форму читає')
+
+# бачить розмову, лише коли адмін дозволив
+OTHER = {"message_id": 42, "date": 1, "chat": chat(C), "from": user(704), "text": "ананас на піці це топ, каже Петро"}
+ask_json(); I._talks.clear()
+say('в мене нова клава', C, 703); say('гучна?', C, 704)
+talk_to('бот, хто правий?', reply_to_message=OTHER)
+check('клава' not in prompt() and 'ананас' not in prompt(), 'спершу чужих повідомлень не бачить')
+check('8 останніх' in press('chatset:ctx', C, 701), 'при ввімкненні каже, що піде в Google')
+say('в мене нова клава', C, 703); say('гучна?', C, 704)
+k = len(ASKED)
+talk_to('бот, хто правий?', reply_to_message=OTHER)
+t = prompt()
+check('A: в мене нова клава' in t and 'ананас' in t and 'Петро' not in t, 'з дозволом бачить розмову й те, на що показали')
+check(len(ASKED) == k + 1 and not any(x.name == 'butt-in' for x in threading.enumerate()), 'але сам у розмову через це не лізе')
+say('мене звільнили', C, 703)
+talk_to('бот, хто правий?')
+check('клава' not in prompt() and 'звільнили' not in prompt(), 'особисте не шле навіть із дозволом')
+
+# черга
+gate, real = threading.Event(), A.ask
+A.ask = lambda *a, **k: (gate.wait(5), (json.dumps({'text': 'дочекались', 'drafts': [], 'feeling': 0, 'react': ''}), None))[1]
+fresh(); n = len(CALLS)
+for i in range(4): say('бот, ау', C, 702 + i % 3)
+gate.set(); idle(); A.ask = real
+check(len([p for p in since(n, 'sendMessage') if p['text'] == 'дочекались']) == 4, 'четверо кличуть одразу, і кожен отримує відповідь')
+
+# сміх
+D._q('DELETE FROM ai_styles WHERE chat_id = %s', (C,))
+I._waiting[C] = (time.time(), 3, I.LAUGH_LINES); D.set_chat_setting(C, 'butt', True)
+say('ахахаха', C, 703); say('хахаха', C, 704)
+check(D._q('SELECT style, won FROM ai_styles WHERE chat_id = %s', (C,), fetch='all') == [(3, 1)], 'сміх зараховано раз тій формі жарту')
+I._score_style(C, 3, said=1, won=30)
+hits = sum(3 in I.pick_styles(C, 1) for _ in range(200))
+check(60 < hits < 200, f'смішну форму бере частіше, але не завжди: {hits} з 200')
+D.set_chat_setting(C, 'butt', False)
 
 # ---------------- хроніка ----------------
 C = CH[5]
@@ -623,7 +764,7 @@ state = D._q('SELECT COUNT(*) FROM chronicle_marks WHERE chat_id = %s', (C,), fe
 check(state == 2, 'хряків записано')
 pig(C, 702, 'Борис', 880, eve - 3600)
 D._q('UPDATE user_stats SET casino_losses = 7 WHERE user_id = 703 AND chat_id = %s', (C,))
-A._minute.clear(); A._cool_until = 0
+fresh()
 REPLY[0] = 'Скандал! {1} скинув 120 кг, а {2} тричі спустив усе в казино: рахунок 3. Кажуть, {2} не їв 3 дні.'
 H.tick(at(2027, 2, 2, 19, 0).timestamp())
 check(not since(n, 'sendMessage'), 'до 20:30 не виходить')
@@ -648,30 +789,34 @@ check('999' not in t and '180 кг' in t and 'Борис' in t, f'вигадав
 
 # ---------------- тексти ----------------
 src = {f: open(os.path.join(os.path.dirname(os.path.abspath(P.__file__)), f), encoding='utf-8').read() for f in ('promises.py', 'pig_ai.py', 'chronicle.py')}
-texts = [q for v in P.QUESTIONS.values() for q in v] + list(P.LABELS.values()) + list(P.KEPT + P.BROKEN + A.FULL + A.BUSY) + [
-    P.LATER, P.NOT_YOURS, P.CLOSED, P.BTN_KEPT, P.BTN_BROKEN, P.BTN_LATER, A.CARE, B._BUTT_WARNING, P._score_text(1, 2), P.my_view(CH[0], 701)[0],
+texts = [q for v in P.QUESTIONS.values() for q in v] + list(P.LABELS.values()) + list(P.KEPT + P.BROKEN + A.FULL + A.BUSY + A.DODGE) + [
+    P.LATER, P.NOT_YOURS, P.CLOSED, P.BTN_KEPT, P.BTN_BROKEN, P.BTN_LATER, A.CARE, B._BUTT_WARNING, B._CTX_WARNING, "Настрій хряка сьогодні і що він про тебе думає", "❌ Хряк відвернувся. Спробуй за хвилину.", P._score_text(1, 2), P.my_view(CH[0], 701)[0],
     P.my_view(CH[2], 702)[0], "🗑 Забуто", "🤞 Обіцянки я слухаю лише в групах, при свідках.", "❌ Обіцянки не відкрились. Спробуй за хвилину.",
     "🤞 Твої обіцянки в цьому чаті", "Не хочеш, щоб питав? Тисни кошик.", "Твої обіцянки, які бот запам'ятав",
-    "Зараз я нічого не записую, так вирішив адмін (/settings)."] + [label for k, label in B.CHAT_SETTINGS if k in ('promises', 'chronicle', 'ai', 'butt')] + [
+    "Зараз я нічого не записую, так вирішив адмін (/settings)."] + [label for k, label in B.CHAT_SETTINGS if k in ('promises', 'chronicle', 'ai', 'butt', 'ctx')] + [
     "🙉 Зараз я чую лише команди й відповіді мені. Щоб помічати обіцянки, мені треба бути адміном чату."]
 bad = [t for t in texts if re.search('[а-яіїєґ]', i18n.translate(t, 'en'), re.I)]
 check(not bad, f'усе перекладено англійською {bad[:3] or ""}')
 bad = [t for t in texts if re.search('[іїєґ]', i18n.translate(t, 'ru'), re.I)]
 check(not bad, f'усе перекладено російською {bad[:3] or ""}')
 check(all(set(v) == {'uk', 'en', 'ru'} for v in H.LINES.values()) and set(H.LINES) == set(H.FACTS), 'хроніка трьома мовами')
-check(all(len(i18n.translate(B._BUTT_WARNING, l)) <= 200 for l in i18n.LANGS), 'попередження влазить у вікно Telegram')
+check(all(len(i18n.translate(w, l)) <= 200 for l in i18n.LANGS for w in B._AI_WARNINGS.values()), 'попередження влазить у вікно Telegram')
 check(not any('—' in t for t in texts + [x for v in H.LINES.values() for w in v.values() for x in w]), 'нема довгих тире')
-post = UP.latest()['text']
-check('Google' in post and len(post) <= 1000, 'пост згадує ШІ, коли той відповідає')
+post = UP.latest()
+check('Google' in post['text'] and len(post['text']) <= 1000 and '—' not in post['text'], f"пост каже, що йде в Google, {len(post['text'])} символів")
+sent = []
+UP.send_post, UP.SEND_PAUSE = (lambda bot, c, upd: sent.append(c)), 0
+UP.known_chats = lambda: [CH[5]]
+D._q('DELETE FROM update_posts WHERE update_id = %s', (post['id'],))
 A.answered = False
-check('Google' not in UP.latest()['text'], 'ключ є, а ШІ не відповів: у пості ні слова')
+check(UP.publish_pending(B.bot) == UP.WAIT and not sent, 'ШІ ще не відповів, то й пост про нього чекає')
 A.answered = True
+check(UP.publish_pending(B.bot) == (1, 1) and sent == [CH[5]] and UP.publish_pending(B.bot) is None, 'ШІ відповів, пост пішов раз')
 os.environ.pop('GEMINI_API_KEY')
-check('Google' not in UP.latest()['text'], 'без ключа про ШІ в пості ні слова')
 check(not errors, f'помилок у лозі нема {errors[:3] or ""}')
 
 for c in CH:
-    for t in ('promises', 'promise_score', 'talk_days', 'chat_settings', 'cooldowns', 'chronicle_marks', 'hryaky', 'user_stats', 'bot_chats'):
+    for t in ('promises', 'promise_score', 'talk_days', 'chat_settings', 'cooldowns', 'chronicle_marks', 'hryaky', 'user_stats', 'bot_chats', 'ai_bond', 'ai_styles', 'user_currencies'):
         D._q(f'DELETE FROM {t} WHERE chat_id = %s', (c,))
 print('ALL OK' if not fails else f'FAILED: {len(fails)}', flush=True)
 os._exit(1 if fails else 0)

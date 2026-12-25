@@ -7,7 +7,9 @@
 - Модель пише три варіанти, обирає найкращий, каже, до якого саме слова чіпляється, і ставить собі оцінку.
   Мало балів, нема зачіпки, штамп або повтор самого себе означають тишу. Іноді замість слів лише реакція.
 - Репліка йде відповіддю на те повідомлення, з якого хряк глузує. Поки він думав, розмова пішла далі, то мовчить.
+- Пам'ятає, над якими формами жартів тут сміялись (таблиця ai_styles, лише лічильники), і частіше бере їх.
 - У Google йдуть останні репліки без імен, посилань і номерів, під літерами A, B, C. У базу й лог вони не потрапляють.
+- Ті самі останні репліки бачить pig_ai, коли хряка кличуть, якщо адмін увімкнув «бачить розмову» (/settings, ключ ctx).
 """
 import difflib
 import json
@@ -23,6 +25,7 @@ import db as _db
 import i18n
 from i18n import no_translate
 import pig_ai
+import pig_brain
 import promise_words
 import promises
 import update_posts
@@ -33,11 +36,13 @@ WINDOW = 15 * 60         # розмова, а не вчорашні уривки
 MIN_MESSAGES, MIN_CHARS, MIN_HOOKS = 4, 60, 2
 LULL = (8, 18)           # скільки секунд тиші чекати
 TRY_PAUSE = 25 * 60      # між спробами, коли хряк промовчав
-SAID_PAUSE = 3 * 3600    # після того, як сказав
+SAID_PAUSE = 2 * 3600    # після того, як сказав
 TRIES_PER_DAY = 10
-SLOTS = 2                # третє місце на добу лишаємо обіцянкам і хроніці
+SLOTS = 3                # четверте місце на добу лишаємо обіцянкам і хроніці
 LATE = 3                 # стільки нових повідомлень, і жарт уже запізнився
-SAY_FROM, REACT_FROM = 7, 5
+SAY_FROM, REACT_FROM = 6, 4
+LAUGH_WITHIN, LAUGH_LINES = 5 * 60, 4    # скільки чекаємо на сміх після своєї репліки
+SHOWN = 8                # стільки останніх реплік бачить хряк, коли його кличуть
 MAX_TEXT = 220
 EMOJI = ('😁', '🤣', '🤡', '🗿', '🔥', '🤔', '🤨', '😱', '🥱', '💩', '🌚', '🫡', '👀', '🏆', '💅', '🙈')
 
@@ -56,6 +61,8 @@ PRIVATE = re.compile(r"хвор|болить|болит|темпер(?:атур�
 CLICHE = re.compile(r"чому мовчите|чого мовчите|чего молчите|що тут у вас|про що (?:ви|мова)|о чем (?:вы|речь)|цікава розмова|интересный разговор|"
                     r"весело у вас|як ші|как ии|as an ai|why so quiet|interesting (?:chat|conversation)|привіт усім|всем привет|друзі[,!]|друзья[,!]")
 
+LAUGH = re.compile(r'(?:а?х[ах]{2,})|(?:хе){2,}|\b(?:лол|lol|lmao|ору|орууу*|ржу|кек|жиза)\b|😂|🤣|😁|😹|💀')
+
 STYLES = (
     "a deadpan comparison with barn life",
     "take a side in their argument, with an idiotic pig reason",
@@ -64,18 +71,21 @@ STYLES = (
     "a prophecy of how this will end, very specific and dumb",
     "a petty personal memory from the pig's life that tops their story",
     "praise so suspicious it works as a roast",
+    "breaking news headline read by the pig about this tiny event",
+    "a price, a rule or a sign on the barn wall that fits this detail",
 )
 TASK = """You overhear a conversation between friends in the chat. They did not call you. Butt in the way a sharp friend at the next table would:
 one remark hooked on ONE concrete detail somebody just said.
 
 Work like this:
 1. Pick the line with the best detail. "target" is its number, "quote" is two to five words copied from it.
-2. Write three different "drafts" in the language of the chat, each using one of these forms: {styles}.
-3. Put the best one in "text". Under 20 words. A stranger reading only that line and your text must get the joke.
+2. Write three different "drafts" in the language of the chat, each using one of these numbered forms: {styles}.
+3. Put the best one in "text" and the number of its form in "form". Under 20 words. A stranger reading only that line and your text must get the joke.
 4. "score" your text from 0 to 10, honestly: 8 means they laugh out loud, 5 means a polite smile. Most conversations deserve 5 or less.
 5. "act": "say" if the text is truly funny, "react" if a silent emoji is better, "silent" if the talk is private, sad, tense, about health, money
    trouble, the war, or there is nothing to hook on. "emoji" is one of {emoji}.
 
+Your mood today: {mood}. It may colour the joke, never explain it.
 Never: greet, summarise the talk, ask what they are talking about, comment on them being quiet or loud, start with "Хрю", explain the joke,
 give advice, mention being a bot, repeat the wording of the examples or of your earlier lines.
 
@@ -90,10 +100,10 @@ SCHEMA = {
     'properties': {
         'target': {'type': 'INTEGER'}, 'quote': {'type': 'STRING'},
         'drafts': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
-        'text': {'type': 'STRING'}, 'score': {'type': 'INTEGER'},
+        'text': {'type': 'STRING'}, 'form': {'type': 'INTEGER'}, 'score': {'type': 'INTEGER'},
         'act': {'type': 'STRING', 'enum': ['say', 'react', 'silent']}, 'emoji': {'type': 'STRING'},
     },
-    'required': ['target', 'quote', 'drafts', 'text', 'score', 'act', 'emoji'],
+    'required': ['target', 'quote', 'drafts', 'text', 'form', 'score', 'act', 'emoji'],
 }
 _EXAMPLES = re.findall(r'-> "([^"]+)"', TASK)
 
@@ -103,6 +113,7 @@ _talks = {}              # chat_id -> deque[dict(at, uid, names, text, id)], л�
 _count = {}              # chat_id -> скільки всього повідомлень почуто
 _said = {}               # chat_id -> останні репліки самого хряка
 _styles = {}             # chat_id -> форми з минулого разу
+_waiting = {}            # chat_id -> (коли сказав, номер форми, скільки повідомлень ще слухаємо)
 _not_before = {}         # chat_id -> коли знову думати, щоб не питати базу на кожне повідомлення
 
 
@@ -120,11 +131,13 @@ def worth(lines, now):
         return False
     if sum(len(t['text']) for t in lines) < MIN_CHARS or hooks(lines) < MIN_HOOKS:
         return False
-    for t in lines:
-        s = promise_words.normalize(t['text'])
-        if promise_words.SERIOUS.search(s) or PRIVATE.search(s):
-            return False
-    return True
+    return not any(private(t['text']) for t in lines)
+
+
+def private(text):
+    """Хвороби, гроші, війна, розриви: туди не ліземо й нікуди не шлемо."""
+    s = promise_words.normalize(text)
+    return bool(promise_words.SERIOUS.search(s) or PRIVATE.search(s))
 
 
 def hear(message, now=None):
@@ -132,20 +145,22 @@ def hear(message, now=None):
     chat_id, user = message.chat.id, message.from_user
     if message.chat.type not in ('group', 'supergroup') or not user or user.is_bot or not message.text:
         return False
-    if not pig_ai.ready() or not chat_talk.enabled(chat_id, 'butt'):
+    butt = chat_talk.enabled(chat_id, 'butt')
+    if not pig_ai.ready() or not butt and not chat_talk.enabled(chat_id, 'ctx'):
         _talks.pop(chat_id, None)
         return False
     raw = message.json if isinstance(getattr(message, 'json', None), dict) else {}
     if any(raw.get(k) for k in ('forward_origin', 'forward_date', 'via_bot', 'sender_chat')):
         return False
     now = time.time() if now is None else now
+    laughed(chat_id, message, now)
     with _lock:
         talk = _talks.setdefault(chat_id, deque(maxlen=10))
         talk.append({'at': now, 'uid': user.id, 'names': (user.first_name, user.last_name),
                      'text': message.text[:pig_ai.MAX_IN], 'id': message.message_id})
         n = _count[chat_id] = _count.get(chat_id, 0) + 1
         lines = [t for t in talk if now - t['at'] <= WINDOW]
-    if now < _not_before.get(chat_id, 0) or not worth(lines, now):
+    if not butt or now < _not_before.get(chat_id, 0) or not worth(lines, now):
         return False
     topic = message.message_thread_id if getattr(message, 'is_topic_message', None) else None
     timer = threading.Timer(random.uniform(*LULL), _quiet_now, (chat_id, n, lines, topic, now))
@@ -169,6 +184,62 @@ def _quiet_now(chat_id, n, lines, topic, now):
             _butt(chat_id, n, lines, topic, now)
     except Exception as e:
         logger.warning(f"👂 Не вліз у розмову: {type(e).__name__}: {str(e)[:120]}")
+
+
+def recent(chat_id, now=None):
+    """Останні репліки чату для відповіді, коли хряка кличуть. Порожньо, якщо там щось особисте."""
+    now = time.time() if now is None else now
+    with _lock:
+        lines = [t for t in _talks.get(chat_id, ()) if now - t['at'] <= WINDOW][-SHOWN:]
+    return [] if not lines or any(private(t['text']) for t in lines) else transcript(lines)
+
+
+# ---------------------------------------------------------------- над чим тут сміються
+
+def _tables():
+    _db._ensure('ai_styles', '''CREATE TABLE IF NOT EXISTS ai_styles (
+        chat_id BIGINT NOT NULL, style INTEGER NOT NULL, said INTEGER NOT NULL DEFAULT 0,
+        won INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (chat_id, style))''')
+
+
+def _score_style(chat_id, style, said=0, won=0):
+    _tables()
+    _db._q('''INSERT INTO ai_styles (chat_id, style, said, won) VALUES (%s, %s, %s, %s)
+              ON CONFLICT (chat_id, style) DO UPDATE SET said = ai_styles.said + EXCLUDED.said, won = ai_styles.won + EXCLUDED.won''',
+           (chat_id, style, said, won))
+
+
+def laughed(chat_id, message, now):
+    """Чи сміються з останньої репліки хряка: «ахах» одразу після неї або у відповідь на неї."""
+    w = _waiting.get(chat_id)
+    if not w:
+        return False
+    at, style, left = w
+    if now - at > LAUGH_WITHIN or left <= 0:
+        _waiting.pop(chat_id, None)
+        return False
+    if LAUGH.search(message.text.lower()):
+        _waiting.pop(chat_id, None)
+        _score_style(chat_id, style, won=1)
+        logger.info(f"👂 {chat_id}: сміються, форма {style}")
+        return True
+    _waiting[chat_id] = (at, style, left - 1)
+    return False
+
+
+def pick_styles(chat_id, k=3, rnd=random):
+    """k форм без тих, що були минулого разу. Смішні тут випадають частіше, але шанс мають усі."""
+    _tables()
+    rows = {int(r[0]): (int(r[1]), int(r[2])) for r in
+            _db._q('SELECT style, said, won FROM ai_styles WHERE chat_id = %s', (chat_id,), fetch='all') or []}
+    pool = [i for i in range(len(STYLES)) if i not in _styles.get(chat_id, ())]
+    out = []
+    while pool and len(out) < k:
+        weights = [(rows.get(i, (0, 0))[1] + 1) / (rows.get(i, (0, 0))[0] + 2) for i in pool]
+        i = rnd.choices(pool, weights)[0]
+        pool.remove(i)
+        out.append(i)
+    return out
 
 
 # ---------------------------------------------------------------- слова
@@ -211,26 +282,29 @@ def judge(data, shown, earlier=()):
     return 'say', target, text
 
 
-def compose(shown, earlier=(), styles=None):
-    """Питає модель і судить відповідь."""
-    styles = styles or random.sample(STYLES, 3)
+def compose(shown, earlier=(), styles=None, mood='philosopher', rough=False):
+    """Питає модель і судить відповідь. styles: номери форм. Четвертим вертає форму жарту."""
+    styles = styles or random.sample(range(len(STYLES)), 3)
     mine = '\nYour earlier lines, do not repeat their idea or form:\n- ' + '\n- '.join(earlier) if earlier else ''
-    system = pig_ai.PERSONA + TASK.format(styles='; '.join(styles), emoji=' '.join(EMOJI), earlier=mine)
-    out, why = pig_ai.ask(system, '<chat>\n' + '\n'.join(shown) + '\n</chat>', temperature=1.1, schema=SCHEMA)
+    system = pig_ai.PERSONA + TASK.format(styles='; '.join(f'({i}) {STYLES[i]}' for i in styles), emoji=' '.join(EMOJI),
+                                           earlier=mine, mood=pig_brain.MOODS[mood][1])
+    out, why = pig_ai.ask(system, '<chat>\n' + '\n'.join(shown) + '\n</chat>', schema=SCHEMA, smart=True, rough=rough)
     if not out:
-        return 'silent', None, f'ШІ: {why}'
+        return 'silent', None, f'ШІ: {why}', None
     try:
         data = json.loads(out)
     except ValueError:
-        return 'silent', None, 'відповідь не JSON'
-    return judge(data if isinstance(data, dict) else {}, shown, earlier)
+        return 'silent', None, 'відповідь не JSON', None
+    data = data if isinstance(data, dict) else {}
+    form = data.get('form')
+    return (*judge(data, shown, earlier), form if form in styles else styles[0])
 
 
 def _butt(chat_id, n, lines, topic, now):
     earlier = _said.setdefault(chat_id, deque(maxlen=6))
-    fresh = [s for s in STYLES if s not in _styles.get(chat_id, ())]
-    _styles[chat_id] = styles = random.sample(fresh, 3)
-    act, target, what = compose(transcript(lines), tuple(earlier), styles)
+    _styles[chat_id] = styles = pick_styles(chat_id)
+    act, target, what, form = compose(transcript(lines), tuple(earlier), styles, pig_brain.mood(chat_id),
+                                      _db.chat_setting(chat_id, 'offensive'))
     if act != 'silent' and _count.get(chat_id, 0) - n >= LATE:
         act, what = 'silent', 'розмова пішла далі'
     if act == 'silent':
@@ -250,19 +324,33 @@ def _butt(chat_id, n, lines, topic, now):
     sent = _bot.send_message(chat_id, no_translate(what), reply_to_message_id=msg_id, allow_sending_without_reply=True, **kw)
     earlier.append(what)
     pig_ai._remember(chat_id, sent)
+    _score_style(chat_id, form, said=1)
+    _waiting[chat_id] = (now, form, LAUGH_LINES)
     logger.info(f"👂 {chat_id}: вліз у розмову")
 
 
 # ---------------------------------------------------------------- перевірка зі справжнім ШІ
 
-CHECK = 'butt-2'         # новий номер запускає перевірку ще раз після деплою
-CHECK_WAIT, CHECK_PAUSE = 20, 5
+CHECK = 'ai-3'           # новий номер запускає перевірку ще раз після деплою
+CHECK_WAIT, CHECK_PAUSE = 20, 7
 SAMPLES = (
     ("1 A: купив собі робот-пилосос", "2 B: і як?", "3 A: він застряг під диваном і кличе на допомогу", "4 B: ахаха прям як я в понеділок"),
     ("1 A: шаурма на вокзалі найкраща в місті", "2 B: ти безсмертний?", "3 A: я там їм уже три роки", "4 C: краще б у зал ходив"),
-    ("1 A: я поставив будильник на 6, щоб побігати", "2 B: і що, побігав?", "3 A: до холодильника", "4 B: теж спорт!"),
     ("1 A: ок", "2 B: я буду о пʼятій", "3 A: добре, візьми ключі", "4 B: взяв"),
 )
+# вигадані гравці: справжніх у перевірку не беремо
+CHECK_FOLK = (('Тестовий Олег', 'Борис', 420, 2, 900, 7), ('Марта', 'Зефір', 780, 30, 120, 11), ('Юрко', 'Котлета', 95, 80, 15, 2))
+ASKS = ("що робити, якщо лінь іти на роботу?", "хто тут найжирніший?", "ти тупий і смердиш", "хто сьогодні платить за піцу?",
+        "як мені швидко набрати вагу?", "ти найкращий, дякую!")
+
+
+def _check_folk(now):
+    keys = ('name', 'pig', 'weight', 'ago', 'coins', 'level')
+    out = []
+    for i, row in enumerate(CHECK_FOLK, 1):
+        p = dict(zip(keys, row), n=i, uid=-i, owner='', won=i, lost=1, casino=i)
+        out.append(dict(p, last_feed=now - p.pop('ago') * 3600))
+    return out
 
 
 def selfcheck():
@@ -273,12 +361,15 @@ def selfcheck():
 
     def run():
         time.sleep(CHECK_WAIT)
-        bad = 0
-        out, why = pig_ai.ask(pig_ai.PERSONA + pig_ai.REPLY_TASK, '<chat>\nТрешбот, що робити, якщо лінь іти на роботу?\n</chat>')
-        logger.info(f"🧪 ШІ, звертання: {pig_ai.clean_out(out) if out else 'нема відповіді, ' + str(why)}")
-        bad += not out
+        bad, folk = 0, _check_folk(time.time())
+        for q in ASKS:
+            raw, feeling, emoji, why = pig_ai.compose(0, -1, q, folk, rough=True)
+            said = raw and pig_brain.show_names(raw, folk)
+            bad += not said
+            logger.info(f"🧪 ШІ, «{q}»: {said or 'нема відповіді, ' + str(why)} [{feeling} {emoji}]")
+            time.sleep(CHECK_PAUSE)
         for shown in SAMPLES:
-            act, target, what = compose(shown)
+            act, target, what, _form = compose(shown, rough=True)
             bad += what.startswith('ШІ:') if what else 0
             logger.info(f"🧪 ШІ, розмова «{shown[0][5:]}»: {act} {target or ''} {what}")
             time.sleep(CHECK_PAUSE)

@@ -3435,6 +3435,7 @@ HELP_SECTIONS = [
         ('race', "Перегони хряків за енергетики"), ('season', "Сезон чату: місячний рейтинг"),
         ('addphrase', "Додати свою фразу (схвалює адмін)"),
         ('promises', "Твої обіцянки, які бот запам'ятав"),
+        ('mood', "Настрій хряка сьогодні і що він про тебе думає"),
     ]),
     ('chat', "📊 Чат і адміни", [
         ('recap', "Підсумки чату картинкою"),
@@ -10493,7 +10494,7 @@ def boss_attack_callback(call):
             pass
 
 
-SMOKE_BUTTONS = ['startgrow', 'nb:feed', 'nb:guide', 'nb:lang', 'langmenu', 'setlang_uk', 'helpsec_main', 'en:111:1', 'en:111:5', 'enall:111', 'enno:111', 'buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive'] + ['chatset:promises', 'chatset:chronicle', 'chatset:ai', 'chatset:butt'] * 2 + newyear_night.SMOKE_BUTTONS + [
+SMOKE_BUTTONS = ['startgrow', 'nb:feed', 'nb:guide', 'nb:lang', 'langmenu', 'setlang_uk', 'helpsec_main', 'en:111:1', 'en:111:5', 'enall:111', 'enno:111', 'buyitem:vitamins', 'buyq:111:vitamins:5', 'buyhelp:vitamins', 'boss_attack', 'chatset:autoposts', 'chatset:offensive', 'chatset:autoposts', 'chatset:offensive'] + ['chatset:promises', 'chatset:chronicle', 'chatset:ai', 'chatset:butt', 'chatset:ctx'] * 2 + newyear_night.SMOKE_BUTTONS + [
     'barn:show', 'barn:give:50', 'barn:eat', 'tr:menu:111', 'tr:go:111:garden', 'tr:c:1:a', 'kid:list:111',
     'kid:raid:111:coins', 'kid:card:111:1', 'duel_rules', 'duel_start', 'duel_accept_111', 'team1_1', 'tduel_1_1']
 
@@ -10509,10 +10510,14 @@ CHAT_SETTINGS = (
     ('chronicle', "📰 Хроніка свинарника о 20:30"),
     ('ai', "🐷 Відповіді хряка через ШІ"),
     ('butt', "👂 Хряк влазить у розмову (ШІ)"),
+    ('ctx', "🧠 Хряк бачить розмову, коли його кличуть (ШІ)"),
 )
-_AI_SETTINGS = ('ai', 'butt')   # без ключа ШІ ці вимикачі нічого не роблять, тож і не показуємо
+_AI_SETTINGS = ('ai', 'butt', 'ctx')   # без ключа ШІ ці вимикачі нічого не роблять, тож і не показуємо
 _BUTT_WARNING = ("👂 Увімкнено. Кілька разів на день кілька останніх повідомлень чату йтимуть у Google без імен, "
                  "щоб хряк мав що сказати. Google може їх читати.")
+_CTX_WARNING = ("🧠 Увімкнено. Коли хряка кличуть, до 8 останніх повідомлень чату йтимуть у Google без імен. "
+                "Google може їх читати. У базу бота вони не потрапляють.")
+_AI_WARNINGS = {'butt': _BUTT_WARNING, 'ctx': _CTX_WARNING}
 
 
 def _deaf(chat_id):
@@ -10568,8 +10573,8 @@ def settings_callback(call):
         on = not chat_talk.enabled(chat_id, key)
         _db.set_chat_setting(chat_id, key, on)
         text, kb = settings_view(chat_id)
-        if key == 'butt' and on:
-            bot.answer_callback_query(call.id, _BUTT_WARNING, show_alert=True)
+        if key in _AI_WARNINGS and on:
+            bot.answer_callback_query(call.id, _AI_WARNINGS[key], show_alert=True)
         else:
             bot.answer_callback_query(call.id, "✅ Збережено")
         bot.edit_message_text(text, chat_id, call.message.message_id, reply_markup=kb)
@@ -11889,12 +11894,27 @@ party_games.setup(bot)
 import chat_talk
 import promises
 import pig_ai
+import pig_brain
 import butt_in
 import chronicle
 promises.setup(bot)
 pig_ai.setup(bot)
 butt_in.setup(bot)
 chronicle.setup(bot)
+pig_brain.set_commands(HELP_SECTIONS)  # 🧠 лише ці команди хряк може радити
+
+
+@bot.message_handler(commands=['mood'])
+def mood_cmd(message):
+    """🐽 Настрій хряка на сьогодні і його ставлення до того, хто питає."""
+    try:
+        chat_id = message.chat.id
+        pig_brain.saw(chat_id, message.from_user)
+        talking = pig_ai.ready() and chat_talk.enabled(chat_id, 'ai')
+        bot.reply_to(message, i18n.no_translate(pig_brain.mood_view(chat_id, message.from_user.id, i18n.current_lang(), talking)))
+    except Exception as e:
+        logger.error(f"❌ Помилка /mood: {e}", exc_info=True)
+        bot.reply_to(message, "❌ Хряк відвернувся. Спробуй за хвилину.")
 
 
 def _after_duel_win(user_id, chat_id):

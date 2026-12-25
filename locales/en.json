@@ -3798,5 +3798,13 @@
 "📅 Дочекались. Є що розказати?": "📅 The time has come. Got anything to tell?",
 "📅 Хряк вів календар. Час звітувати.": "📅 The hog kept a calendar. Time to report.",
 "📅 Той час настав. Що там вийшло?": "📅 That time is here. How did it turn out?",
-"📅 Щось на цей день": "📅 Something for that day"
+"📅 Щось на цей день": "📅 Something for that day",
+"🧠 Хряк бачить розмову, коли його кличуть (ШІ)": "🧠 The hog sees the chat when you call him (AI)",
+"🧠 Увімкнено. Коли хряка кличуть, до 8 останніх повідомлень чату йтимуть у Google без імен. Google може їх читати. У базу бота вони не потрапляють.": "🧠 On. When someone calls the hog, up to 8 latest chat messages go to Google without names. Google may read them. They never reach the bot's database.",
+"Настрій хряка сьогодні і що він про тебе думає": "The hog's mood today and what he thinks of you",
+"❌ Хряк відвернувся. Спробуй за хвилину.": "❌ The hog turned away. Try again in a minute.",
+"🐽 Я відповів, але таке матюкливе, що навіть хлів почервонів. Спитай інакше.": "🐽 I did answer, but so foul that even the barn blushed. Ask another way.",
+"🐽 На це є відповідь, та корито її зацензурило. Кинь щось інше.": "🐽 There is an answer, but the trough censored it. Throw me something else.",
+"🐽 Мені тут п'ятачок затулили. Перефразуй, і я все скажу.": "🐽 Somebody covered my snout. Rephrase it and I'll tell you everything.",
+"+0 кг, тепер": "+0 kg, now"
 }

@@ -57,6 +57,11 @@ check(len(upd['text']) <= up.CAPTION_MAX, f"підпис влазить у лі�
 check(all('—' not in u['text'] for u in up.UPDATES), 'у постах нема довгих тире')
 check(len({u['id'] for u in up.UPDATES}) == len(up.UPDATES), 'id постів не повторюються')
 
+import pig_ai
+os.environ['GEMINI_API_KEY'], pig_ai.answered = 'x', False
+if upd.get('needs_ai'):
+    check(up.publish_pending(FakeBot()) == up.WAIT and not up.status(upd['id']), 'пост про ШІ чекає, доки ШІ відповість')
+pig_ai.answered = True
 bot = FakeBot()
 res = up.publish_pending(bot)
 TEST_CHATS = {-100, -200, -300, -400, -500, 55}
