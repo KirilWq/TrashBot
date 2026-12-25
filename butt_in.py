@@ -25,6 +25,7 @@ from i18n import no_translate
 import pig_ai
 import promise_words
 import promises
+import update_posts
 
 logger = logging.getLogger(__name__)
 
@@ -254,7 +255,7 @@ def _butt(chat_id, n, lines, topic, now):
 
 # ---------------------------------------------------------------- перевірка зі справжнім ШІ
 
-CHECK = 'butt-1'         # новий номер запускає перевірку ще раз після деплою
+CHECK = 'butt-2'         # новий номер запускає перевірку ще раз після деплою
 CHECK_WAIT, CHECK_PAUSE = 20, 5
 SAMPLES = (
     ("1 A: купив собі робот-пилосос", "2 B: і як?", "3 A: він застряг під диваном і кличе на допомогу", "4 B: ахаха прям як я в понеділок"),
@@ -281,8 +282,22 @@ def selfcheck():
             logger.info(f"🧪 ШІ, розмова «{shown[0][5:]}»: {act} {target or ''} {what}")
             time.sleep(CHECK_PAUSE)
         logger.info(f"🧪 ШІ перевірено, збоїв: {bad}")
+        ears()
 
     threading.Thread(target=run, daemon=True, name='ai-check').start()
+
+
+def ears():
+    """У лог: у скількох групах бот чує звичайні повідомлення (там, де він адмін, або коли privacy mode вимкнено)."""
+    try:
+        me = _bot.get_me()
+        update_posts.init_tables()
+        chats = update_posts.known_chats()
+        hears = [bool(getattr(me, 'can_read_all_group_messages', None))
+                 or _bot.get_chat_member(c, me.id).status in ('administrator', 'creator') for c in chats]
+        logger.info(f"👂 Чує звичайні повідомлення в {sum(hears)} з {len(chats)} груп")
+    except Exception as e:
+        logger.info(f"👂 Не дізнався, де чує: {str(e)[:100]}")
 
 
 def setup(bot):

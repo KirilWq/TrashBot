@@ -274,11 +274,12 @@ STATUS[0] = 'administrator'
 
 # ---------------- ШІ ----------------
 ASKED = []
+FAILS = []              # коди наступних відповідей, далі знову REPLY
 REPLY = ['Хрю — сам такий. Глянь https://evil.example і @someone', 200]
 
 
 class G:
-    def __init__(s): s.status_code = REPLY[1]
+    def __init__(s): s.status_code = FAILS.pop(0) if FAILS else REPLY[1]
     def json(s): return {"candidates": [{"content": {"parts": [{"text": REPLY[0]}]}}]} if REPLY[0] else {"promptFeedback": {"blockReason": "SAFETY"}}
 
 
@@ -291,6 +292,7 @@ class FakeRequests:
 
 
 A.requests = FakeRequests
+A.TRIES = tuple((0, m) for _p, m in A.TRIES)
 C = CH[3]
 say("Трешбот, ти живий?", C, 702)
 check(not ASKED, 'без ключа в Google нічого не йде')
@@ -328,7 +330,15 @@ check(len(msgs) == 1 and msgs[0] in A.FULL and len(ASKED) == k + 1, 'ліміт:
 A._cool_until = 0; REPLY[1] = 0
 n = len(CALLS)
 say("Трешбот, ау", C, 702); idle()
-check(not since(n, 'sendMessage') and not any('secret' in x for x in LOG), 'збій: у чаті тиша, у лозі нема ключа')
+say("Трешбот, ау", C, 702); idle()
+msgs = [p['text'] for p in since(n, 'sendMessage')]
+check(len(msgs) == 1 and msgs[0] in A.BUSY and any('TimeoutError' in x for x in LOG) and not any('secret' in x for x in LOG),
+      'збій: одна фраза замість помилки, у лозі нема ключа')
+A._cool_until = 0; A._minute.clear(); REPLY[:] = ['хрю', 200]
+k, n = len(ASKED), len(CALLS)
+FAILS[:] = [503, 503]
+say("Трешбот, ау", C, 702); idle()
+check(len(ASKED) == k + 3 and A.SPARE in ASKED[-1][0] and since(n, 'sendMessage')[-1]['text'] == 'хрю', '503 двічі: рятує запасна модель')
 A._cool_until = 0; REPLY[:] = ['хрю', 200]; A._minute.clear()
 A.PER_USER, old = 1, A.PER_USER
 k = len(ASKED)
@@ -490,7 +500,7 @@ check('999' not in t and '180 кг' in t and 'Борис' in t, f'вигадав
 
 # ---------------- тексти ----------------
 src = {f: open(os.path.join(os.path.dirname(os.path.abspath(P.__file__)), f), encoding='utf-8').read() for f in ('promises.py', 'pig_ai.py', 'chronicle.py')}
-texts = [q for v in P.QUESTIONS.values() for q in v] + list(P.LABELS.values()) + list(P.KEPT + P.BROKEN + A.FULL) + [
+texts = [q for v in P.QUESTIONS.values() for q in v] + list(P.LABELS.values()) + list(P.KEPT + P.BROKEN + A.FULL + A.BUSY) + [
     P.LATER, P.NOT_YOURS, P.CLOSED, P.BTN_KEPT, P.BTN_BROKEN, P.BTN_LATER, A.CARE, B._BUTT_WARNING, P._score_text(1, 2), P.my_view(CH[0], 701)[0],
     P.my_view(CH[2], 702)[0], "🗑 Забуто", "🤞 Обіцянки я слухаю лише в групах, при свідках.", "❌ Обіцянки не відкрились. Спробуй за хвилину.",
     "🤞 Твої обіцянки в цьому чаті", "Не хочеш, щоб питав? Тисни кошик.", "Твої обіцянки, які бот запам'ятав",

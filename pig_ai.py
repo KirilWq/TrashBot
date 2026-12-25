@@ -30,7 +30,9 @@ logger = logging.getLogger(__name__)
 
 URL = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
 MODEL = os.environ.get('GEMINI_MODEL') or 'gemini-3.5-flash-lite'
-TIMEOUT = 20
+SPARE = 'gemini-3.1-flash-lite'
+TRIES = ((0, MODEL), (2, MODEL), (0, SPARE))    # (пауза, модель)
+TIMEOUT = 12
 PER_USER, PER_CHAT, PER_DAY, PER_MINUTE = 20, 80, 300, 10
 COOL_429, COOL_ERROR = 600, 60
 MAX_IN, MAX_OUT = 500, 400
@@ -38,6 +40,8 @@ MAX_IN, MAX_OUT = 500, 400
 
 FULL = ("🐽 Хряк об'ївся балачок і спить. Завтра продовжимо.",
         "🐽 Язик у калюжі відмок. Дай відлежатись.")
+BUSY = ("🐽 У мене рот повний. Спитай за хвилину.",
+        "🐽 Не розчув, корито гриміло. Повтори трохи згодом.")
 CARE = ("Тут без жартів. Якщо тобі справді так зле, скажи про це комусь поруч просто зараз, "
         "а якщо небезпечно, дзвони 112. Я лише хряк, але мовчати з цим не варто.")
 
@@ -128,19 +132,43 @@ def _minute_ok():
         return True
 
 
-def allowed(chat_id, user_id=None):
-    """Чи можна ще один запит. Рахує його одразу."""
+def refused(chat_id, user_id=None):
+    """None, якщо можна ще один запит (і рахує його), інакше 'error' (зачекай хвилину) або 'limit' (на сьогодні досить)."""
     if not _minute_ok():
-        return False
+        return 'error'
     if user_id and not _count(f'u:{user_id}', PER_USER):
-        return False
-    return _count(f'c:{chat_id}', PER_CHAT) and _count('all', PER_DAY)
+        return 'limit'
+    return None if _count(f'c:{chat_id}', PER_CHAT) and _count('all', PER_DAY) else 'limit'
+
+
+def allowed(chat_id):
+    return refused(chat_id) is None
 
 
 # ---------------------------------------------------------------- запит
 
+def _call(model, body, key):
+    """(текст, причина, чи варто пробувати ще)."""
+    try:
+        r = requests.post(URL.format(model=model), json=body, timeout=TIMEOUT, headers={'x-goog-api-key': key})
+    except Exception as e:
+        return None, type(e).__name__, True
+    if r.status_code != 200:
+        # без тіла відповіді: у ньому може бути шматок ключа чи тексту
+        return None, r.status_code, r.status_code >= 500 or r.status_code == 404
+    try:
+        data = r.json()
+        cand = (data.get('candidates') or [{}])[0]
+        out = ''.join(p.get('text', '') for p in (cand.get('content') or {}).get('parts') or [] if not p.get('thought')).strip()
+        reason = (data.get('promptFeedback') or {}).get('blockReason') or cand.get('finishReason') or 'порожньо'
+    except Exception as e:
+        return None, type(e).__name__, True
+    return (out, None, False) if out else (None, f'порожня відповідь, {reason}', True)
+
+
 def ask(system, text, temperature=1.0, schema=None):
-    """(відповідь, причина). Відповідь None, якщо не вийшло: 'off', 'limit', 'error' або 'blocked'."""
+    """(відповідь, причина). Відповідь None, якщо не вийшло: 'off', 'limit' або 'error'.
+    Безкоштовний Gemini часто каже 503 «перевантажено», тож пробуємо ще раз, а потім запасну модель."""
     global _cool_until, answered
     key = os.environ.get('GEMINI_API_KEY', '').strip()
     if not key:
@@ -148,7 +176,7 @@ def ask(system, text, temperature=1.0, schema=None):
     body = {
         'system_instruction': {'parts': [{'text': system}]},
         'contents': [{'role': 'user', 'parts': [{'text': text}]}],
-        'generationConfig': {'temperature': temperature, 'maxOutputTokens': 1000},
+        'generationConfig': {'temperature': temperature, 'maxOutputTokens': 2000},
         'safetySettings': [{'category': c, 'threshold': t} for c, t in (
             ('HARM_CATEGORY_HARASSMENT', 'BLOCK_ONLY_HIGH'),
             ('HARM_CATEGORY_HATE_SPEECH', 'BLOCK_MEDIUM_AND_ABOVE'),
@@ -157,24 +185,17 @@ def ask(system, text, temperature=1.0, schema=None):
     }
     if schema:
         body['generationConfig'].update(responseMimeType='application/json', responseSchema=schema)
-    try:
-        r = requests.post(URL.format(model=MODEL), json=body, timeout=TIMEOUT, headers={'x-goog-api-key': key})
-        if r.status_code != 200:
-            _cool_until = time.time() + (COOL_429 if r.status_code == 429 else COOL_ERROR)
-            # без тіла відповіді: у ньому може бути шматок ключа чи тексту
-            logger.warning(f"🐷 ШІ відповів {r.status_code}, пауза")
-            return None, 'limit' if r.status_code == 429 else 'error'
-        data = r.json()
-        cand = (data.get('candidates') or [{}])[0]
-        out = ''.join(p.get('text', '') for p in (cand.get('content') or {}).get('parts') or [] if not p.get('thought'))
-        if not out.strip():
-            return None, 'blocked'
-        answered = True
-        return out.strip(), None
-    except Exception as e:
-        _cool_until = time.time() + COOL_ERROR
-        logger.warning(f"🐷 ШІ не відповів: {type(e).__name__}")
-        return None, 'error'
+    for pause, model in TRIES:
+        time.sleep(pause)
+        out, why, again = _call(model, body, key)
+        if out:
+            answered = True
+            return out, None
+        logger.warning(f"🐷 ШІ {model}: {why}")
+        if not again:
+            break
+    _cool_until = time.time() + (COOL_429 if why == 429 else COOL_ERROR)
+    return None, 'limit' if why == 429 else 'error'
 
 
 # ---------------------------------------------------------------- до бота звертаються
@@ -252,8 +273,8 @@ def _remember(chat_id, sent):
 
 def _reply(message):
     chat_id, user = message.chat.id, message.from_user
-    out, why = None, 'limit'
-    if allowed(chat_id, user.id):
+    out, why = None, refused(chat_id, user.id)
+    if not why:
         try:
             _bot.send_chat_action(chat_id, 'typing')
         except Exception:
@@ -269,6 +290,8 @@ def _reply(message):
         _remember(chat_id, _bot.reply_to(message, no_translate(out)))
     elif why == 'limit' and _db.claim_cooldown(0, chat_id, 'ai_full', 6 * 3600)[0]:
         _bot.reply_to(message, random.choice(FULL))
+    elif why == 'error' and _db.claim_cooldown(0, chat_id, 'ai_busy', 300)[0]:
+        _bot.reply_to(message, random.choice(BUSY))
 
 
 def setup(bot):
