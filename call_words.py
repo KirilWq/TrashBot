@@ -1,8 +1,8 @@
 """
 🐽 Чи звертаються до бота: «трешбот», «бот, скажи», «привіт бот», «шо робиш, бот?».
 
-Лише шаблони, без ШІ. Розмову ПРО бота («бот лагає», «це не бот») і коли ботом
-обзивають людину («ти бот», «бот» у відповідь людині) не чіпаємо.
+Лише шаблони, без ШІ. Розмову ПРО бота («бот лагає», «це не бот») і «ти бот» не чіпаємо.
+Чи це відповідь комусь, не дивимось: у групах із темами Telegram позначає так кожне повідомлення.
 """
 import re
 
@@ -55,15 +55,13 @@ _END_COMMA = re.compile(r",\s*(?:" + _BOT + "|" + _PIG + r")\W*$")
 _MID_COMMA = re.compile(r",\s*" + _BOT + r"\s*,")
 
 
-def to_bot(text, to_human=False):
-    """Чи це звертання до бота. to_human: повідомлення є відповіддю іншій людині."""
+def to_bot(text):
+    """Чи це звертання до бота."""
     s = normalize(text or '')
     if _FULL.search(s):
         return True
-    if to_human and not (_START_HELLO.match(s) or _COMMA.match(s)):
-        return False             # «бот» у відповідь людині радше обзивання
     if _ALONE.fullmatch(s):
-        return not to_human
+        return True
     if _COMMA.match(s) or _MID_COMMA.search(s):
         return True
     m = _START.match(s)

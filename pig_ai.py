@@ -216,8 +216,7 @@ def called(message):
     if r and r.from_user and r.from_user.id == _bot_id:
         return True
     text = message.text or ''
-    human = bool(r and r.from_user and not r.from_user.is_bot)
-    return bool((_username and f'@{_username}'.lower() in text.lower()) or call_words.to_bot(text, human))
+    return bool((_username and f'@{_username}'.lower() in text.lower()) or call_words.to_bot(text))
 
 
 def _game_on(chat_id):

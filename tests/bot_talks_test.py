@@ -243,8 +243,6 @@ bad = [x for x in TO if not K.to_bot(x)]
 check(not bad, f'{len(TO)} звертань упізнано {bad or ""}')
 bad = [x for x in ABOUT if K.to_bot(x)]
 check(not bad, f'{len(ABOUT)} розмов про бота не зачеплено {bad or ""}')
-check(not any(K.to_bot(x, to_human=True) for x in ("бот", "бот лох", "ти бот", "шо робиш бот")) and K.to_bot("бот, розсуди", to_human=True),
-      'у відповідь людині «бот» це не звертання')
 
 # ---------------- шлях обіцянки ----------------
 C = CH[0]
@@ -380,6 +378,13 @@ for text in ("бот, скажи щось", "Привіт бот", "бот шо 
     k = len(ASKED); say(text, C, 702); idle(); A._minute.clear()
     if len(ASKED) != k + 1: MISSED.append(text)
 check(not MISSED, f'відгукується на звертання {MISSED or ""}')
+PERSON = {"message_id": 41, "date": 1, "chat": chat(C), "from": user(703), "text": "x"}
+TOPIC = {"message_id": 9, "date": 1, "chat": chat(C), "from": user(703), "forum_topic_created": {"name": "Т", "icon_color": 1}}
+for what, extra in (('відповідь людині', {"reply_to_message": PERSON}),
+                    ('група з темами', {"reply_to_message": TOPIC, "message_thread_id": 9, "is_topic_message": True})):
+    k, n = len(ASKED), len(CALLS)
+    say("бот", C, 702, **extra); idle(); A._minute.clear()
+    check(len(ASKED) == k + 1 and len(since(n, 'sendMessage')) == 1, f'просто «бот» чує й тут: {what}')
 k = len(ASKED)
 for text in ("бот лагає", "ти бот", "мій хряк здох"):
     say(text, C, 702); idle()
