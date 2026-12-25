@@ -5,6 +5,7 @@
 Щоб бот щось записав, у повідомленні має бути дві речі:
 - коли: «завтра», «ввечері», «в понеділок», «коли приїду», «через годину», «після роботи», «5 січня»...
 - що: дія від першої особи («скину», «поїдемо», «треба здати»), подія («іспит», «концерт») або куди («завтра на пошту»).
+Саме слово про час («завтра», «ну давай сьогодні», «в понеділок шашлик») теж беремо, з темою 'when': це робить _loose().
 Питання, «якщо», «не піду», чужі слова й серйозні теми (лікарні, війна, смерть) бот не чіпає.
 """
 import re
@@ -379,6 +380,52 @@ def _parse_sentence(s, now, jitter):
     return None
 
 
+# ---------------------------------------------------------------- просто «завтра»
+
+_FILLER = _rx(r"ок", r"окей", r"окк?", r"добре", r"гаразд", r"ладно", r"давай(?:те)?", r"го", r"ну", r"та", r"так", r"да", r"ага", r"угу", r"є", r"тоді", r"тогда",
+              r"може", r"может", r"мабуть", r"наверное", r"напевно", r"я", r"ми", r"мы", r"тоже", r"теж", r"точно", r"тільки", r"только", r"лише", r"вже", r"уже",
+              r"все", r"всьо", r"буду", r"будем(?:о)?", r"або", r"или", r"чи", r"і", r"й", r"и", r"а", r"але", r"но", r"о", r"бро", r"друже", r"пацани", r"народ",
+              r"бот\w*", r"трешбот\w*", r"плиз", r"десь", r"где-то", r"приблизно", r"ось", r"вот", r"ще", r"еще", r"знову", r"опять", r"рівно", r"аж", r"короче",
+              r"ok", r"okay", r"so", r"maybe", r"yes", r"just", r"then", r"well", r"let's")
+_NAMED = tuple((_rx(a), b) for a, b in (
+    (r"понеділок|понедельник|monday", 'в понеділок'), (r"вівторок|вторник|tuesday", 'у вівторок'), (r"середа|среда|wednesday", 'в середу'),
+    (r"четвер|четверг|thursday", 'в четвер'), (r"п'?ятниця|пятница|friday", "в п'ятницю"), (r"субота|суббота|saturday", 'в суботу'),
+    (r"неділя|воскресенье|sunday", 'в неділю'), (r"вихідні|выходные|weekend", 'на вихідних')))
+_ONLY_SOON = _rx(r"скоро", r"незабаром", r"потім", r"пізніше", r"згодом", r"щас", r"ща", r"зараз", r"сейчас", r"потом", r"позже", r"попозже", r"soon", r"later")
+_BYE = _rx(r"(?:до|від|з|вже|учора|вчора|після|минулого|минулої|прошлой|прошлого) (?:завтра|понеділка|вівторка|середи|четверга|п'ятниці|суботи|неділі|зустрічі|вечора)")
+_PASSED = _rx(r"вчора", r"вчера", r"позавчора", r"минул\w+", r"прошл\w+", r"був", r"була", r"було", r"були", r"был", r"была", r"было", r"были",
+              r"\w{2,}(?:али|или|іли|ав|ив|ів|ала|ила|іла|ався|ився|івся|алась|илась|алося|илося|ло)", r"was", r"were", r"yesterday")
+_NOT_MINE = _rx(r"буде", r"будет", r"будуть", r"будут", r"їй", r"йому", r"їм", r"ей", r"ему", r"им", r"їх", r"байдуже", r"пофіг", r"пофиг", r"похуй",
+                r"знаю", r"сонц\w*", r"солнце", r"жара", r"спека", r"хмарно", r"слізно", r"туман\w*", r"злива", r"будиль\w+")
+
+
+def _loose(s, now, jitter):
+    """Слово про час без дії: саме («завтра», «ну давай сьогодні») або з 1–3 словами, якщо день попереду («завтра футбол»)."""
+    if '?' in s or '…' in s or any(rx.search(s) for rx in (_HEDGE, _REPORTED, _OTHERS, _NOT, _BYE, _PASSED)):
+        return None
+    left = ' '.join(re.sub(r"[^\w\s':-]", ' ', _FILLER.sub(' ', _bare(s))).split())
+    if left:
+        for rx, day in _NAMED:       # «субота», «ну вихідні»: день названо без «в»
+            if rx.fullmatch(left):
+                s, left = day, ''
+                break
+    if not left:
+        day = _day_and_kind(s, now)
+        if day:
+            return 'when', _ask_at(*day, s, now, jitter)
+        due = _moment(s, now)
+        return ('when', fit(due + timedelta(minutes=jitter), now)) if due else None
+    if _ONLY_SOON.fullmatch(left):
+        return 'when', fit(now + timedelta(hours=2, minutes=jitter), now)
+    if _WHEN_I.match(s) and len(s.split()) <= 5:      # «як буду вдома»
+        due = _moment(s, now)
+        return ('when', fit(due + timedelta(minutes=jitter), now)) if due else None
+    day = _day_and_kind(s, now)
+    if day and day[0] > now.date() and len(left.split()) <= 3 and not _NO_PLAN.search(s) and not _NOT_MINE.search(s):
+        return 'when', _ask_at(*day, s, now, jitter)
+    return None
+
+
 def parse(text, now, jitter=0):
     """(тема, datetime коли спитати) або None. now з часовим поясом чату."""
     if not text or len(text) > MAX_LEN or 'http' in text:
@@ -386,10 +433,12 @@ def parse(text, now, jitter=0):
     t = normalize(text)
     if SERIOUS.search(t):
         return None
-    for s in re.split(r'(?<=[.!?;\n])\s*|\n+', _strip_quotes(t)):
-        found = _parse_sentence(s.rstrip('.!; '), now, jitter) if s.strip() else None
-        if found:
-            return found
+    parts = [s.rstrip('.!;, ') for s in re.split(r'(?<=[.!?;\n])\s*|\n+', _strip_quotes(t)) if s.strip()]
+    for read in (_parse_sentence, _loose):       # спершу справжні обіцянки, потім просто «завтра»
+        for s in parts:
+            found = read(s, now, jitter)
+            if found:
+                return found
     return None
 
 

@@ -50,6 +50,9 @@ QUESTIONS = {
              "🤞 Звіряю обіцянки. Ця ще жива?"),
     'event': ("🎫 Ну як пройшло? Хряк хоче подробиць.",
               "🎫 Воно вже було чи ще ні? Розказуй."),
+    'when': ("📅 Дочекались. Є що розказати?",
+             "📅 Хряк вів календар. Час звітувати.",
+             "📅 Той час настав. Що там вийшло?"),
     'any': ("🐽 А що там із цим? Рухається?",
             "🐽 Нагадую, бо в мене записано. Є діло?",
             "🐽 Я це пам'ятаю. Ну що, було?",
@@ -61,7 +64,7 @@ QUESTIONS = {
 LABELS = {
     'gym': "🏋️ Тренування", 'quit': "🚭 Кинути звичку", 'study': "📚 Навчання", 'sleep': "⏰ Режим сну",
     'clean': "🧹 Прибирання", 'work': "💻 Доробити справу", 'debt': "💸 Віддати борг", 'hold': "🤞 Тримати слово",
-    'event': "🎫 Подія", 'any': "🐽 Обіцянка",
+    'event': "🎫 Подія", 'when': "📅 Щось на цей день", 'any': "🐽 Обіцянка",
 }
 KEPT = ("✅ Слово хряка міцніше за паркан. Поважаю.",
         "✅ Ого, не брехня. Хряк знімає шапку.",
@@ -106,10 +109,11 @@ def add(chat_id, user_id, message_id, topic, due):
     _tables()
     due = int(due)
     day = chat_talk.kyiv(due).strftime('%Y-%m-%d')
-    rows = _db._q('SELECT due_at FROM promises WHERE chat_id = %s AND user_id = %s', (chat_id, user_id), fetch='all')
+    rows = _db._q('SELECT due_at, topic FROM promises WHERE chat_id = %s AND user_id = %s', (chat_id, user_id), fetch='all')
     if rows is None or len(rows) >= MAX_OPEN:
         return False
-    if sum(chat_talk.kyiv(int(r[0])).strftime('%Y-%m-%d') == day for r in rows) >= MAX_PER_DAY:
+    same = [r[1] for r in rows if chat_talk.kyiv(int(r[0])).strftime('%Y-%m-%d') == day]
+    if len(same) >= MAX_PER_DAY or (topic == 'when' and 'when' in same):   # десять «завтра» це одне «завтра»
         return False
     return bool(_db._q('''INSERT INTO promises (chat_id, user_id, message_id, topic, due_at, first_due)
                           VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING''',
@@ -133,6 +137,7 @@ def hear(message, now=None):
         return False
     topic, due = found
     if not add(chat_id, user.id, message.message_id, topic, due.timestamp()):
+        react(chat_id, message.message_id, '👀')      # почув, але на той день уже досить записаного
         return False
     logger.info(f"🤞 Обіцянка в {chat_id}: {topic}, спитаю {due:%d.%m %H:%M}")
     react(chat_id, message.message_id)
@@ -169,7 +174,7 @@ def tick(now):
     if not chat_talk.awake(now):
         return
     rows = _db._q('''SELECT id, chat_id, user_id, message_id, topic, postponed FROM promises
-                     WHERE asked_at IS NULL AND due_at <= %s ORDER BY due_at LIMIT 50''', (now,), fetch='all') or []
+                     WHERE asked_at IS NULL AND due_at <= %s ORDER BY (topic = 'when'), due_at LIMIT 50''', (now,), fetch='all') or []
     full = set()
     for pid, chat_id, user_id, msg_id, topic, postponed in rows:
         chat_id = int(chat_id)
