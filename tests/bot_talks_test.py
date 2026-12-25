@@ -504,7 +504,10 @@ check(all(set(v) == {'uk', 'en', 'ru'} for v in H.LINES.values()) and set(H.LINE
 check(all(len(i18n.translate(B._BUTT_WARNING, l)) <= 200 for l in i18n.LANGS), 'попередження влазить у вікно Telegram')
 check(not any('—' in t for t in texts + [x for v in H.LINES.values() for w in v.values() for x in w]), 'нема довгих тире')
 post = UP.latest()['text']
-check('Google' in post and len(post) <= 1000, 'пост із ключем згадує ШІ')
+check('Google' in post and len(post) <= 1000, 'пост згадує ШІ, коли той відповідає')
+A.answered = False
+check('Google' not in UP.latest()['text'], 'ключ є, а ШІ не відповів: у пості ні слова')
+A.answered = True
 os.environ.pop('GEMINI_API_KEY')
 check('Google' not in UP.latest()['text'], 'без ключа про ШІ в пості ні слова')
 check(not errors, f'помилок у лозі нема {errors[:3] or ""}')

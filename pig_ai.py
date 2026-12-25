@@ -58,6 +58,7 @@ _bot = None
 _bot_id = None
 _username = ''
 _cool_until = 0
+answered = False         # чи відповідав ШІ бодай раз від запуску (для посту про оновлення)
 _minute = deque()
 _lock = threading.Lock()
 _busy = threading.Semaphore(2)
@@ -140,7 +141,7 @@ def allowed(chat_id, user_id=None):
 
 def ask(system, text, temperature=1.0, schema=None):
     """(відповідь, причина). Відповідь None, якщо не вийшло: 'off', 'limit', 'error' або 'blocked'."""
-    global _cool_until
+    global _cool_until, answered
     key = os.environ.get('GEMINI_API_KEY', '').strip()
     if not key:
         return None, 'off'
@@ -168,6 +169,7 @@ def ask(system, text, temperature=1.0, schema=None):
         out = ''.join(p.get('text', '') for p in (cand.get('content') or {}).get('parts') or [] if not p.get('thought'))
         if not out.strip():
             return None, 'blocked'
+        answered = True
         return out.strip(), None
     except Exception as e:
         _cool_until = time.time() + COOL_ERROR

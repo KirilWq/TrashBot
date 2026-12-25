@@ -133,7 +133,7 @@ UPDATES = [
             "Нічого не сталось, то й газети не буде.\n\n"
             "Сам пишу не більше трьох разів на день і ніколи вночі. Набрид? Адмін вимкне мене в /settings"
         ),
-        # лише коли на сервері є ключ ШІ
+        # лише коли ШІ справді відповідає
         'ai_text': (
             "А ще я вмію огризатись. Дай відповідь на моє повідомлення або напиши «Трешбот, ...». "
             "Твій текст без імені піде в Google, тож секретів не пиши."
@@ -143,11 +143,12 @@ UPDATES = [
 
 
 def latest():
-    """Найновіший запис. Абзац про ШІ є лише тоді, коли він справді працює."""
+    """Найновіший запис. Абзац про ШІ є лише тоді, коли він справді відповів (butt_in.selfcheck після деплою)."""
     if not UPDATES:
         return None
     upd = dict(UPDATES[-1])
-    if upd.get('ai_text') and os.environ.get('GEMINI_API_KEY', '').strip():
+    import pig_ai   # тут, бо pig_ai сам бере цей модуль
+    if upd.get('ai_text') and pig_ai.ready() and pig_ai.answered:
         start, _, end = upd['text'].rpartition('\n\n')
         upd['text'] = f"{start}\n\n{upd['ai_text']}\n\n{end}"
     return upd
