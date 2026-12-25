@@ -3789,5 +3789,10 @@
 "🙉 Зараз я чую лише команди й відповіді мені. Щоб помічати обіцянки, мені треба бути адміном чату.": "🙉 Right now I only hear commands and replies to me. To notice promises I need to be a chat admin.",
 "Твої обіцянки, які бот запам'ятав": "Your promises the bot remembers",
 "🐽 У мене рот повний. Спитай за хвилину.": "🐽 My mouth is full. Ask me in a minute.",
-"🐽 Не розчув, корито гриміло. Повтори трохи згодом.": "🐽 Didn't catch that, the trough was rattling. Say it again in a bit."
+"🐽 Не розчув, корито гриміло. Повтори трохи згодом.": "🐽 Didn't catch that, the trough was rattling. Say it again in a bit.",
+"🎫 Ну як пройшло? Хряк хоче подробиць.": "🎫 So how did it go? The hog wants details.",
+"🎫 Воно вже було чи ще ні? Розказуй.": "🎫 Has it happened yet or not? Spill it.",
+"🐽 А що там із цим? Рухається?": "🐽 So what's up with this one? Any progress?",
+"🐽 Нагадую, бо в мене записано. Є діло?": "🐽 Reminding you, since I wrote it down. Is it done?",
+"🎫 Подія": "🎫 Event"
 }

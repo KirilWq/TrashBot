@@ -25,7 +25,8 @@ import promise_words
 
 logger = logging.getLogger(__name__)
 
-MAX_OPEN = 3             # відкритих обіцянок на людину в чаті
+MAX_OPEN = 10            # відкритих обіцянок на людину в чаті
+MAX_PER_DAY = 3          # і стільки з них на той самий день
 MAX_POSTPONED = 2
 FORGET_AFTER = 2 * 86400
 
@@ -47,7 +48,11 @@ QUESTIONS = {
              "💸 Хряк рахує чужі борги. Цей уже закрито?"),
     'hold': ("🤞 Слово ще тримається? Чи вже тріснуло?",
              "🤞 Звіряю обіцянки. Ця ще жива?"),
-    'any': ("🐽 Я це пам'ятаю. Ну що, було?",
+    'event': ("🎫 Ну як пройшло? Хряк хоче подробиць.",
+              "🎫 Воно вже було чи ще ні? Розказуй."),
+    'any': ("🐽 А що там із цим? Рухається?",
+            "🐽 Нагадую, бо в мене записано. Є діло?",
+            "🐽 Я це пам'ятаю. Ну що, було?",
             "🐽 Хряк нічого не забуває. Як воно, вийшло?",
             "🐽 Твої слова, не мої. Зроблено?",
             "🐽 Прийшов по обіцянку. Є що показати?",
@@ -56,7 +61,7 @@ QUESTIONS = {
 LABELS = {
     'gym': "🏋️ Тренування", 'quit': "🚭 Кинути звичку", 'study': "📚 Навчання", 'sleep': "⏰ Режим сну",
     'clean': "🧹 Прибирання", 'work': "💻 Доробити справу", 'debt': "💸 Віддати борг", 'hold': "🤞 Тримати слово",
-    'any': "🐽 Обіцянка",
+    'event': "🎫 Подія", 'any': "🐽 Обіцянка",
 }
 KEPT = ("✅ Слово хряка міцніше за паркан. Поважаю.",
         "✅ Ого, не брехня. Хряк знімає шапку.",
@@ -97,12 +102,14 @@ def react(chat_id, message_id, emoji='✍'):
 
 
 def add(chat_id, user_id, message_id, topic, due):
-    """Записує обіцянку. Не більше однієї на той самий день і MAX_OPEN загалом."""
+    """Записує обіцянку. Не більше MAX_PER_DAY на той самий день і MAX_OPEN загалом."""
     _tables()
     due = int(due)
     day = chat_talk.kyiv(due).strftime('%Y-%m-%d')
     rows = _db._q('SELECT due_at FROM promises WHERE chat_id = %s AND user_id = %s', (chat_id, user_id), fetch='all')
-    if rows is None or len(rows) >= MAX_OPEN or any(chat_talk.kyiv(int(r[0])).strftime('%Y-%m-%d') == day for r in rows):
+    if rows is None or len(rows) >= MAX_OPEN:
+        return False
+    if sum(chat_talk.kyiv(int(r[0])).strftime('%Y-%m-%d') == day for r in rows) >= MAX_PER_DAY:
         return False
     return bool(_db._q('''INSERT INTO promises (chat_id, user_id, message_id, topic, due_at, first_due)
                           VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING''',
@@ -110,7 +117,8 @@ def add(chat_id, user_id, message_id, topic, due):
 
 
 def hear(message, now=None):
-    """Звичайне повідомлення в групі. True, якщо це була відповідь на питання бота або обіцянка."""
+    """Звичайне повідомлення в групі. Записує обіцянку, якщо вона там є.
+    True лише для відповіді на питання бота: решту слухають ще й pig_ai та butt_in."""
     chat_id, user = message.chat.id, message.from_user
     if message.chat.type not in ('group', 'supergroup') or not user or user.is_bot:
         return False
@@ -128,7 +136,7 @@ def hear(message, now=None):
         return False
     logger.info(f"🤞 Обіцянка в {chat_id}: {topic}, спитаю {due:%d.%m %H:%M}")
     react(chat_id, message.message_id)
-    return True
+    return False
 
 
 # ---------------------------------------------------------------- питаємо

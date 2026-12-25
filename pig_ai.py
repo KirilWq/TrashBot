@@ -20,6 +20,7 @@ from collections import deque
 
 import requests
 
+import call_words
 import chat_talk
 import db as _db
 import i18n
@@ -203,8 +204,6 @@ def ask(system, text, temperature=1.0, schema=None):
 
 # ---------------------------------------------------------------- до бота звертаються
 
-_CALLED = re.compile(r'(?<!\w)(?:треш[\s-]?бот\w{0,3}|трэш[\s-]?бот\w{0,3}|trash[\s-]?bot)(?!\w)', re.I)
-_CALLED_FIRST = re.compile(r'\s*(?:бот|хряче|bot)\s*[,!:]', re.I)
 _CRISIS = re.compile(r"хочу (?:померти|вмерти|здохнути|умереть|сдохнуть)|не хочу (?:більше |больше )?(?:жити|жить)|"
                      r"повішус|повешус|вб'?ю себе|убью себя|самогуб|суїцид|суицид|kill myself|want to die|suicid", re.I)
 
@@ -217,8 +216,8 @@ def called(message):
     if r and r.from_user and r.from_user.id == _bot_id:
         return True
     text = message.text or ''
-    return bool(_CALLED.search(text) or _CALLED_FIRST.match(text)
-                or (_username and f'@{_username}'.lower() in text.lower()))
+    human = bool(r and r.from_user and not r.from_user.is_bot)
+    return bool((_username and f'@{_username}'.lower() in text.lower()) or call_words.to_bot(text, human))
 
 
 def _game_on(chat_id):
