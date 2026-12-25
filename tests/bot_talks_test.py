@@ -228,6 +228,7 @@ TO = [
     "привет бот", "бот как дела", "бот ты где", "hey bot", "bot how are you", "ну бот, ти даєш",
     "бот можна питання", "молодець бот", "бот люблю тебе", "бот дай грошей", "скажи бот, хто правий", "бот🐷",
     "бот не мовчи", "бот ти лагаєш", "а ти, бот, як думаєш?", "бот що порадиш подивитись", "боте відгукнись, ти спиш?",
+    "бот лох", "Бот лох", "бот тупий", "бот топ", "бот ало", "бот ти лох", "трешбот лох",
 ]
 ABOUT = [
     "бот лагає", "бот не працює", "бот знову впав", "бот впав?", "це бот", "ти бот",
@@ -242,7 +243,7 @@ bad = [x for x in TO if not K.to_bot(x)]
 check(not bad, f'{len(TO)} звертань упізнано {bad or ""}')
 bad = [x for x in ABOUT if K.to_bot(x)]
 check(not bad, f'{len(ABOUT)} розмов про бота не зачеплено {bad or ""}')
-check(not any(K.to_bot(x, to_human=True) for x in ("бот", "ти бот", "шо робиш бот")) and K.to_bot("бот, розсуди", to_human=True),
+check(not any(K.to_bot(x, to_human=True) for x in ("бот", "бот лох", "ти бот", "шо робиш бот")) and K.to_bot("бот, розсуди", to_human=True),
       'у відповідь людині «бот» це не звертання')
 
 # ---------------- шлях обіцянки ----------------
@@ -386,6 +387,10 @@ check(len(ASKED) == k, 'коли говорять про бота, а не до 
 D._q('DELETE FROM promises WHERE chat_id = %s', (C,))
 say("бот, завтра точно в зал", C, 702); idle(); A._minute.clear()
 check(len(ASKED) == k + 1 and len(rows(C)) == 1, 'звернулись і пообіцяли: і відповів, і записав')
+check(any(x == f'👂 {C}: звертання' for x in LOG) and any(x == f'👂 {C}: розмова' for x in LOG)
+      and any(x == f'🐷 {C}: відповідь пішла' for x in LOG), 'у лозі видно, що почув і чи відповів')
+I.ears()
+check(any('звичайні повідомлення чує' in x for x in LOG) or not UP.known_chats(), 'у лозі видно, де бот чує чат')
 mine = next(reversed(A._mine))[1]
 say("та ну", C, 702, reply_to=mine, reply_text='попередня репліка'); idle()
 check('попередня репліка' in ASKED[-1][1]['contents'][0]['parts'][0]['text'], 'пам\'ятає свою репліку')

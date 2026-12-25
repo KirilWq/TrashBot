@@ -240,9 +240,11 @@ def hear(message):
         if _CRISIS.search(promise_words.normalize(text)):
             _bot.reply_to(message, CARE)
             return True
-        if not ready() or not chat_talk.enabled(chat_id, 'ai') or _game_on(chat_id):
-            return False
-        return _background(_reply, message)
+        why = ('нема ключа' if not ready() else 'вимкнено в /settings' if not chat_talk.enabled(chat_id, 'ai')
+               else 'триває гра' if _game_on(chat_id) else None)
+        if not why and _background(_reply, message):
+            return True
+        logger.info(f"🐷 {chat_id}: кличуть, але мовчу: {why or 'відповідаю іншим'}")
     return False
 
 
@@ -294,6 +296,7 @@ def _reply(message):
         _bot.reply_to(message, random.choice(FULL))
     elif why == 'error' and _db.claim_cooldown(0, chat_id, 'ai_busy', 300)[0]:
         _bot.reply_to(message, random.choice(BUSY))
+    logger.info(f"🐷 {chat_id}: {'відповідь пішла' if out else 'без відповіді ШІ, ' + str(why)}")
 
 
 def setup(bot):

@@ -11489,8 +11489,11 @@ def spam_handler(message):
 def talk_back(message):
     """🐽 Бот слухає звичайні повідомлення: обіцянки, звертання до нього, розмова (promises.py, pig_ai.py, butt_in.py)."""
     try:
-        if not promises.hear(message) and not pig_ai.hear(message):
+        heard = 'відповідь на питання про обіцянку' if promises.hear(message) else 'звертання' if pig_ai.hear(message) else ''
+        if not heard:
             butt_in.hear(message)
+        # без тексту: лише щоб було видно, чи доходять звичайні повідомлення
+        logger.info(f"👂 {message.chat.id}: {heard or 'розмова'}{', reply' if message.reply_to_message else ''}")
     except Exception as e:
         logger.error(f"❌ talk_back: {e}", exc_info=True)
 

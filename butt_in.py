@@ -267,6 +267,7 @@ SAMPLES = (
 
 def selfcheck():
     """Після деплою раз пробує ШІ на вигаданих розмовах і пише в лог, що вийшло. У чати нічого не йде."""
+    threading.Thread(target=ears, daemon=True, name='ears').start()
     if not pig_ai.ready() or not _db.mark_gift_sent(f'ai_check:{CHECK}'):
         return
 
@@ -282,20 +283,22 @@ def selfcheck():
             logger.info(f"🧪 ШІ, розмова «{shown[0][5:]}»: {act} {target or ''} {what}")
             time.sleep(CHECK_PAUSE)
         logger.info(f"🧪 ШІ перевірено, збоїв: {bad}")
-        ears()
 
     threading.Thread(target=run, daemon=True, name='ai-check').start()
 
 
 def ears():
-    """У лог: у скількох групах бот чує звичайні повідомлення (там, де він адмін, або коли privacy mode вимкнено)."""
+    """У лог після кожного запуску: де бот чує звичайні повідомлення (там, де він адмін, або коли privacy mode вимкнено)."""
     try:
         me = _bot.get_me()
         update_posts.init_tables()
-        chats = update_posts.known_chats()
-        hears = [bool(getattr(me, 'can_read_all_group_messages', None))
-                 or _bot.get_chat_member(c, me.id).status in ('administrator', 'creator') for c in chats]
-        logger.info(f"👂 Чує звичайні повідомлення в {sum(hears)} з {len(chats)} груп")
+        for c in update_posts.known_chats():
+            try:
+                status = _bot.get_chat_member(c, me.id).status
+            except Exception as e:
+                status = str(e)[:80]
+            hears = getattr(me, 'can_read_all_group_messages', None) or status in ('administrator', 'creator')
+            logger.info(f"👂 Група {c}: бот там {status}, звичайні повідомлення {'чує' if hears else 'НЕ чує'}")
     except Exception as e:
         logger.info(f"👂 Не дізнався, де чує: {str(e)[:100]}")
 
