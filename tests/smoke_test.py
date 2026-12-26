@@ -34,6 +34,9 @@ def sender(method, url, params=None, files=None, **kw):
             t = re.sub(r'`[^`]*`', '', t)
             if t.count('_') % 2 or t.count('*') % 2:
                 BADMD.append(txt[:120])
+            # У звичайному Markdown екрануються лише _ * ` [ : решту «\\» гравець бачить як є
+            if re.search(r'\\[^_*`\[]', txt):
+                BADMD.append('видима скісна риска: ' + txt[:120])
     cid = int(p.get('chat_id', -100) or -100)
     if m == 'getMe': return R(BOTU)
     if m in ('getChatMember',): return R({"user": USER, "status": "creator"})
@@ -81,8 +84,10 @@ for h in B.bot.message_handlers:
         cmds.add(c)
 skip = {'resetdb', 'setwipedb', 'broadcast'}
 for cid in (-100500, 111):
-    send('/start', cid); send('/grow', cid); send('/name Свин_1 [x]', cid); send('/feed', cid); send('/daily', cid)
+    send('/start', cid); send('/grow', cid); send('/name Свин_1 [x] (Т.-Р.)', cid); send('/feed', cid); send('/daily', cid)
 results = {}
+if BADMD:
+    results['setup'] = [{"err": ['BAD_MARKDOWN: ' + x for x in BADMD[:3]]}]
 for c in sorted(cmds):
     if c in skip: continue
     for cid in (-100500, 111):
@@ -111,6 +116,16 @@ for data in getattr(B, 'SMOKE_BUTTONS', []):
         new = errors[before:] + ['REPLY: ' + x[:150] for x in SENT[sb:] if 'Помилка:' in x] + ['BAD_MARKDOWN: ' + x for x in BADMD[mb:]]
         if new:
             results.setdefault('button:' + data, []).append({"chat": "group" if cid < 0 else "private", "err": new[:2]})
+# Квіз: відповідь зі спецсимволом («Go_A») не має ламати розмітку
+for qid, q in enumerate(B.QUIZ_QUESTIONS):
+    if not any(ch in str(o) for o in [q['question'], *q['options']] for ch in '_*`['):
+        continue
+    for n, ans in enumerate((q['correct'], (q['correct'] + 1) % len(q['options']))):
+        before = len(errors); mb = len(BADMD)
+        press(f"quiz_{7000 + n}_{qid}_{ans}", uid=7000 + n)
+        new = errors[before:] + ['BAD_MARKDOWN: ' + x for x in BADMD[mb:]]
+        if new:
+            results.setdefault(f'quiz:{qid}', []).append({"err": new[:2]})
 # Веб-застосунок: головні запити від гравця з хряком (підписані initData, як від Telegram)
 def init_data(uid=111):
     import hmac, hashlib, urllib.parse

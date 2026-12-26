@@ -1046,7 +1046,7 @@ def grow_hryak(message):
 
         if hryak:
             # Екрануємо спеціальні символи в імені хряка
-            hryak_name = escape_markdown(hryak['name'])
+            hryak_name = escape_md_legacy(hryak['name'])
             text = f"""🐷 **Вже маєш хряка!**
 
 Ім'я: {hryak_name}
@@ -1058,7 +1058,7 @@ def grow_hryak(message):
             # Створюємо нового хряка
             hryak = create_hryak(user_id, chat_id, username)
             # Екрануємо спеціальні символи в імені хряка
-            hryak_name = escape_markdown(hryak['name'])
+            hryak_name = escape_md_legacy(hryak['name'])
             text = f"""🎉 **Ти отримав хряка!**
 
 🐷 {hryak_name}
@@ -1280,7 +1280,7 @@ def feed_full(user_id, chat_id):
         emoji, title, text_change = "📉", "**Хряк схуд!**", f"{actual_change} кг"
     else:
         emoji, title, text_change = "➡️", "**Вага не змінилась!**", "0 кг"
-    hryak_name = escape_markdown(result['hryak'].get('name', 'Хряк'))
+    hryak_name = escape_md_legacy(result['hryak'].get('name', 'Хряк'))
     text = f"""{emoji} {title}
 
 Вага: {result['old_weight']} → {result['new_weight']} кг ({text_change})
@@ -2561,7 +2561,7 @@ def menu_callback(call):
             ftext, ferror, _fres, _fx = feed_full(user_id, chat_id)
             if ferror:
                 if ferror.startswith("Ще рано!"):
-                    hryak_name = escape_markdown(hryak['name'])
+                    hryak_name = escape_md_legacy(hryak['name'])
                     text = f"⏳ {ferror}\n\n🐷 {hryak_name}"
                     menu_markup = feed_reminders.markup()
                 else:
@@ -2588,7 +2588,7 @@ def menu_callback(call):
                     feed_status = f"⏳ Ще {hours} год {minutes} хв"
 
             # Екрануємо спеціальні символи в імені хряка
-            hryak_name = escape_markdown(hryak['name'])
+            hryak_name = escape_md_legacy(hryak['name'])
             text = f"""🐷 **{hryak_name}**
 
 ⚖️ Вага: {hryak['weight']} кг
@@ -2624,7 +2624,7 @@ def menu_callback(call):
         else:
             text = "🏆 **ТОП ХРЯКІВ ЧАТУ**\n\n"
             for i, h in enumerate(top_hryaky):
-                hryak_name = escape_markdown(h['name'])
+                hryak_name = escape_md_legacy(h['name'])
                 text += f"{i+1}. {hryak_name} - {h['weight']} кг\n"
 
     elif command == 'globaltop':
@@ -2652,7 +2652,7 @@ def menu_callback(call):
         else:
             text = "🌍 **ГЛОБАЛЬНИЙ ТОП ХРЯКІВ**\n\n"
             for i, h in enumerate(all_hryaky[:top_count]):
-                hryak_name = escape_markdown(h['name'])
+                hryak_name = escape_md_legacy(h['name'])
                 text += f"{i+1}. {hryak_name} - {h['weight']} кг\n"
 
     elif command == 'name':
@@ -4156,7 +4156,7 @@ def hall_of_shame(message):
         if not rows:
             bot.reply_to(message, "🏆 Ще ніхто не потрапляв у /top.")
             return
-        lines = [f"{no_translate(escape_markdown(n))}: 🥇 {g} разів першим, у трійці {c}" for n, g, c in rows]
+        lines = [f"{no_translate(escape_md_legacy(n))}: 🥇 {g} разів першим, у трійці {c}" for n, g, c in rows]
         bot.reply_to(message, "🏆 **Зала ганьби**\n\n" + "\n".join(lines), parse_mode="Markdown")
     except Exception as e:
         logger.error(f"❌ /hallofshame: {e}", exc_info=True)
@@ -4225,8 +4225,8 @@ def today_titles(message):
             bot.reply_to(message, "❌ Не вдалося обрати, спробуй ще раз.")
             return
         hero, hero_reason, loser, loser_reason = row
-        text = (f"🏅 **Герой дня**: {no_translate(escape_markdown(hero))} {hero_reason}\n"
-                f"🤡 **Лох дня**: {no_translate(escape_markdown(loser))} {loser_reason}\n\nОбрано на сьогодні. Нові титули будуть завтра.")
+        text = (f"🏅 **Герой дня**: {no_translate(escape_md_legacy(hero))} {hero_reason}\n"
+                f"🤡 **Лох дня**: {no_translate(escape_md_legacy(loser))} {loser_reason}\n\nОбрано на сьогодні. Нові титули будуть завтра.")
         bot.reply_to(message, text, parse_mode="Markdown")
     except Exception as e:
         logger.error(f"❌ /today: {e}", exc_info=True)
@@ -4240,7 +4240,7 @@ def titles_cmd(message):
         if not rows:
             bot.reply_to(message, "🏅 Ще ніхто не отримував титулів. Напиши /today")
             return
-        lines = [f"{no_translate(escape_markdown(name))}: 🏅 {h} разів герой, 🤡 {l} разів лох" for name, h, l in rows]
+        lines = [f"{no_translate(escape_md_legacy(name))}: 🏅 {h} разів герой, 🤡 {l} разів лох" for name, h, l in rows]
         bot.reply_to(message, "🏅 **Титули чату**\n\nХто скільки разів:\n" + "\n".join(lines), parse_mode="Markdown")
     except Exception as e:
         logger.error(f"❌ /titles: {e}", exc_info=True)
@@ -4513,12 +4513,12 @@ def season_cmd(message):
         medals = ["🥇", "🥈", "🥉"]
         if top:
             for i, (_uid, name, kg) in enumerate(top):
-                lines.append(f"{medals[i] if i < 3 else str(i + 1) + '.'} {no_translate(escape_markdown(name))}: +{kg} кг")
+                lines.append(f"{medals[i] if i < 3 else str(i + 1) + '.'} {no_translate(escape_md_legacy(name))}: +{kg} кг")
         else:
             lines.append("Цього місяця ще ніхто не набрав ваги.")
         champ = _db.season_champion(chat_id, _db._month_key(1))
         if champ:
-            lines += ["", f"👑 Чемпіон минулого місяця: {no_translate(escape_markdown(champ[1]))} (+{champ[2]} кг)"]
+            lines += ["", f"👑 Чемпіон минулого місяця: {no_translate(escape_md_legacy(champ[1]))} (+{champ[2]} кг)"]
         bot.reply_to(message, "\n".join(lines), parse_mode="Markdown")
     except Exception as e:
         logger.error(f"❌ /season: {e}", exc_info=True)
@@ -4602,7 +4602,7 @@ def race_cmd(message):
         text = (f"🏁 **Перегони хряків!**\n\nВхід: 1 ⚡ енергетик. Переможець забирає всі енергетики.\n"
                 f"Запис на перегони: {RACE_JOIN_SECONDS} с, від 2 до {RACE_MAX} учасників.")
         if joined:
-            text += f"\n\n{no_translate(escape_markdown(_db.race_get(chat_id)[2][0][1]))} уже на старті."
+            text += f"\n\n{no_translate(escape_md_legacy(_db.race_get(chat_id)[2][0][1]))} уже на старті."
         else:
             text += f"\n\n{note}"
         msg = bot.reply_to(message, text, parse_mode="Markdown", reply_markup=_race_join_markup(race_id))
@@ -5886,7 +5886,7 @@ def quiz_cmd(message):
 
         text = f"""🎯 **КВІЗ: питання #{today_count + 1}/10**
 
-{no_translate(question['question'])}
+{no_translate(escape_md_legacy(question['question']))}
 {round_note}
 Обери правильну відповідь:"""
         
@@ -5963,7 +5963,7 @@ def quiz_callback(call):
 +{quiz_coins} монет
 +{quiz_xp} XP
 
-Правильна відповідь: {no_translate(question['options'][question['correct']])}
+Правильна відповідь: {no_translate(escape_md_legacy(question['options'][question['correct']]))}
 
 Далі: /quiz"""
             q_lines = quest_event(user_id, chat_id, 'quiz_3')
@@ -5975,7 +5975,7 @@ def quiz_callback(call):
         else:
             text = f"""❌ **НЕПРАВИЛЬНО!**
 
-Правильна відповідь: {no_translate(question['options'][question['correct']])}
+Правильна відповідь: {no_translate(escape_md_legacy(question['options'][question['correct']]))}
 
 Далі: /quiz"""
 
