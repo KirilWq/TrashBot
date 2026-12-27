@@ -37,6 +37,9 @@ def sender(method, url, params=None, files=None, **kw):
             # У звичайному Markdown екрануються лише _ * ` [ : решту «\\» гравець бачить як є
             if re.search(r'\\[^_*`\[]', txt):
                 BADMD.append('видима скісна риска: ' + txt[:120])
+        # У HTML зірочки Markdown гравець бачить як є, а неекранований «<» з назви ламає все повідомлення
+        if str(p.get('parse_mode', '')).lower() == 'html' and ('**' in txt or '<x>' in txt):
+            BADMD.append('Markdown або сирий < в HTML: ' + txt[:120])
     cid = int(p.get('chat_id', -100) or -100)
     if m == 'getMe': return R(BOTU)
     if m in ('getChatMember',): return R({"user": USER, "status": "creator"})
@@ -126,6 +129,24 @@ for qid, q in enumerate(B.QUIZ_QUESTIONS):
         new = errors[before:] + ['BAD_MARKDOWN: ' + x for x in BADMD[mb:]]
         if new:
             results.setdefault(f'quiz:{qid}', []).append({"err": new[:2]})
+# Гільдія й турнір від створення до переможця, з назвами, у яких є спецсимволи
+def scenario(name, steps, want=()):
+    before = len(errors); mb = len(BADMD); sb = len(SENT)
+    for text, uid in steps:
+        send(text, -100700, uid)
+    new = errors[before:] + ['BAD_MARKDOWN: ' + x for x in BADMD[mb:]]
+    out = '\n'.join(SENT[sb:])
+    new += [f'немає «{w}» у відповідях: {out[-300:]}' for w in want if w not in out]
+    if new:
+        results.setdefault(name, []).append({"err": new[:3]})
+for uid in (8001, 8002, 8003):
+    send('/grow', -100700, uid); send(f'/name Хряк_{uid} <x>', -100700, uid)
+    B.add_coins(uid, -100700, 500)
+scenario('flow:guild', [('/createguild Гільдія_1<x> Опис_[a<x>', 8001), ('/guild', 8001)], ('ГІЛЬДІЯ СТВОРЕНА',))
+scenario('flow:tournament', [('/tournament create Кубок_1 <x>', 8001)] +
+         [('/tournament join', u) for u in (8001, 8002, 8003)] +
+         [('/tournament', 8001), ('/tournament info', 8001), ('/tournament start', 111)],
+         ('Учасників: 3', 'Всього учасників: 3', 'Призовий фонд: 30 монет'))
 # Веб-застосунок: головні запити від гравця з хряком (підписані initData, як від Telegram)
 def init_data(uid=111):
     import hmac, hashlib, urllib.parse

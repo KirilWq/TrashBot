@@ -6460,7 +6460,7 @@ def tournament_cmd(message):
 Переможця визначає вага хряка!"""
             else:
                 participants = get_tournament_participants(active_tournament['id'])
-                text = f"""🏆 **ТУРНІР: {active_tournament['name']}**
+                text = f"""🏆 **ТУРНІР: {no_translate(escape_md_legacy(active_tournament['name']))}**
 
 Вхідний внесок: {active_tournament['entry_fee']} монет
 Призовий фонд: {active_tournament['prize_pool']} монет
@@ -6472,7 +6472,7 @@ def tournament_cmd(message):
                 for i, p in enumerate(participants, 1):
                     hryak = get_hryak(p['user_id'], chat_id)
                     name = hryak['name'] if hryak else "Невідомо"
-                    text += f"{i}. {name} - {p['hryak_weight']} кг\n"
+                    text += f"{i}. {no_translate(escape_md_legacy(name)) if hryak else name} - {p['hryak_weight']} кг\n"
 
                 text += "\n**Команди:**\n/tournament join: приєднатися\n/tournament start: почати (адмін)"
 
@@ -6498,7 +6498,7 @@ def tournament_cmd(message):
             if tournament_id:
                 text = f"""🏆 **ТУРНІР СТВОРЕНО!**
 
-Назва: {tournament_name}
+Назва: {no_translate(escape_md_legacy(tournament_name))}
 Вхідний внесок: 10 монет
 ID турніру: {tournament_id}
 
@@ -6586,8 +6586,7 @@ ID турніру: {tournament_id}
             
             # Нагороджуємо другого (якщо є)
             if second_prize > 0 and len(participants) > 1:
-                participants.remove(winner)
-                second = max(participants, key=lambda x: x['hryak_weight'])
+                second = max((p for p in participants if p is not winner), key=lambda x: x['hryak_weight'])
                 add_coins(second['user_id'], chat_id, second_prize)
                 add_xp(second['user_id'], chat_id, 25)
             
@@ -6596,15 +6595,15 @@ ID турніру: {tournament_id}
             
             winner_hryak = get_hryak(winner['user_id'], chat_id)
             
-            text = f"""🏆 **ТУРНІР ЗАВЕРШЕНО!**
+            text = f"""🏆 <b>ТУРНІР ЗАВЕРШЕНО!</b>
 
-🥇 Переможець: <a href="tg://user?id={winner['user_id']}">{winner_hryak['name'] if winner_hryak else 'Unknown'}</a>
+🥇 Переможець: <a href="tg://user?id={winner['user_id']}">{no_translate(_html_escape(winner_hryak['name'])) if winner_hryak else 'Гравець'}</a>
 💰 Нагорода: +{winner_prize} монет, +50 XP
 
 🥈 Друге місце: +{second_prize} монет, +25 XP
 
 Всього учасників: {len(participants)}
-Призовий фонд: {prize_pool} кг"""
+Призовий фонд: {prize_pool} монет"""
             
             bot.reply_to(message, text, parse_mode="HTML")
         
@@ -6620,9 +6619,9 @@ ID турніру: {tournament_id}
             
             text = f"""🏆 **ІНФОРМАЦІЯ ПРО ТУРНІР**
 
-Назва: {active_tournament['name']}
-Вхідний внесок: {active_tournament['entry_fee']} кг
-Призовий фонд: {active_tournament['prize_pool']} кг
+Назва: {no_translate(escape_md_legacy(active_tournament['name']))}
+Вхідний внесок: {active_tournament['entry_fee']} монет
+Призовий фонд: {active_tournament['prize_pool']} монет
 Статус: {active_tournament['status']}
 Учасників: {len(participants)}
 
@@ -6631,7 +6630,7 @@ ID турніру: {tournament_id}
             for i, p in enumerate(participants, 1):
                 hryak = get_hryak(p['user_id'], chat_id)
                 name = hryak['name'] if hryak else "Невідомо"
-                text += f"{i}. {name} - {p['hryak_weight']} кг\n"
+                text += f"{i}. {no_translate(escape_md_legacy(name)) if hryak else name} - {p['hryak_weight']} кг\n"
             
             bot.reply_to(message, text, parse_mode="Markdown")
         
@@ -6702,11 +6701,11 @@ def create_guild_cmd(message):
         guild_id = create_guild(chat_id, guild_name, user_id, description)
         
         if guild_id:
-            bot.reply_to(message, f"""🏰 **ГІЛЬДІЯ СТВОРЕНА!**
+            bot.reply_to(message, f"""🏰 <b>ГІЛЬДІЯ СТВОРЕНА!</b>
 
-Назва: {guild_name}
-Опис: {description or "Не вказано"}
-Власник: <a href="tg://user?id={user_id}">{message.from_user.first_name}</a>
+Назва: {no_translate(_html_escape(guild_name))}
+Опис: {no_translate(_html_escape(description)) if description else "Не вказано"}
+Власник: <a href="tg://user?id={user_id}">{no_translate(_html_escape(message.from_user.first_name))}</a>
 
 Усе про гільдію: /guild
 Клич друзів командою /guildjoin""", parse_mode="HTML")
@@ -6738,9 +6737,9 @@ def guild_cmd(message):
             
             members = get_guild_members(guild['id'])
             
-            text = f"""🏰 **{guild['name']}**
+            text = f"""🏰 **{no_translate(escape_md_legacy(guild['name']))}**
 
-📝 Опис: {guild['description'] or "Не вказано"}
+📝 Опис: {no_translate(escape_md_legacy(guild['description'])) if guild['description'] else "Не вказано"}
 👑 Власник: ID {guild['owner_user_id']}
 📊 Рівень: {guild['level']}
 ⭐ XP: {guild['xp']}
@@ -6779,9 +6778,9 @@ def guild_cmd(message):
         members = get_guild_members(user_guild['id'])
         user_rank = get_guild_rank(user_guild['id'], user_id)
         
-        text = f"""🏰 **{user_guild['name']}**
+        text = f"""🏰 **{no_translate(escape_md_legacy(user_guild['name']))}**
 
-📝 Опис: {user_guild['description'] or "Не вказано"}
+📝 Опис: {no_translate(escape_md_legacy(user_guild['description'])) if user_guild['description'] else "Не вказано"}
 👑 Власник: ID {user_guild['owner_user_id']}
 📊 Рівень: {user_guild['level']}
 ⭐ XP: {user_guild['xp']}
