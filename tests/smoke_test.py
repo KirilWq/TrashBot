@@ -37,6 +37,9 @@ def sender(method, url, params=None, files=None, **kw):
             # У звичайному Markdown екрануються лише _ * ` [ : решту «\\» гравець бачить як є
             if re.search(r'\\[^_*`\[]', txt):
                 BADMD.append('видима скісна риска: ' + txt[:120])
+        # Без parse_mode «**» теж лишаються зірочками
+        if not p.get('parse_mode') and '**' in txt:
+            BADMD.append('зірочки без parse_mode: ' + txt[:120])
         # У HTML зірочки Markdown гравець бачить як є, а неекранований «<» з назви ламає все повідомлення
         if str(p.get('parse_mode', '')).lower() == 'html' and ('**' in txt or '<x>' in txt):
             BADMD.append('Markdown або сирий < в HTML: ' + txt[:120])

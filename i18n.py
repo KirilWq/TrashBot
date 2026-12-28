@@ -11,6 +11,7 @@
   які вже написані потрібною мовою).
 """
 import copy
+import html
 import json
 import logging
 import os
@@ -231,6 +232,18 @@ def _plain(text):
     return re.sub(r'\\([_*`\[\]().!\-])', r'\1', t)
 
 
+_BOLD = re.compile(r'\*\*(?! )([^*\n]+)(?<! )\*\*')
+
+
+def _stars_to_bold(text, kwargs):
+    """Текст із «**…**», який шлють без parse_mode: гравець бачив би самі зірочки. Робимо справжній жирний через HTML:
+    решту тексту екрануємо, тож «_» у командах і «<ID>» у підказках лишаються як є."""
+    if kwargs.get('parse_mode') or kwargs.get('entities') or not isinstance(text, str) or not _BOLD.search(text):
+        return text, kwargs
+    text = _BOLD.sub(r'<b>\1</b>', html.escape(text, quote=False))
+    return text, dict(kwargs, parse_mode='HTML')
+
+
 def _without_markup(call, text, args, kwargs):
     """Повтор без parse_mode, коли Telegram не розібрав Markdown навіть в оригіналі."""
     if not kwargs.get('parse_mode'):
@@ -287,8 +300,9 @@ def install(bot):
         new_text = translate(text, lang)
         if 'reply_markup' in kwargs:
             kwargs['reply_markup'] = translate_markup(kwargs['reply_markup'], lang)
+        bold, bold_kw = (new_text, kwargs) if args else _stars_to_bold(new_text, kwargs)  # args[0]: parse_mode
         try:
-            return orig_send(chat_id, new_text, *args, **kwargs)
+            return orig_send(chat_id, bold, *args, **bold_kw)
         except Exception as e:
             if not _is_parse_error(e):
                 raise
@@ -309,8 +323,9 @@ def install(bot):
         new_text = translate(text, lang)
         if 'reply_markup' in kwargs:
             kwargs['reply_markup'] = translate_markup(kwargs['reply_markup'], lang)
+        bold, bold_kw = (new_text, kwargs) if args[2:] else _stars_to_bold(new_text, kwargs)  # args[2]: parse_mode
         try:
-            return orig_edit(new_text, chat_id, *args, **kwargs)
+            return orig_edit(bold, chat_id, *args, **bold_kw)
         except Exception as e:
             if isinstance(e, ApiTelegramException) and 'message is not modified' in str(e):
                 return None  # повторне натискання тієї ж кнопки, нічого міняти
