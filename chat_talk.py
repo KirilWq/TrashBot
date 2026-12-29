@@ -43,11 +43,13 @@ def kyiv(ts=None):
     return datetime.fromtimestamp(time.time() if ts is None else ts, KYIV)
 
 
+def newyear_night(d):
+    return (d.month, d.day) == (12, 31) and d.hour >= 17 or (d.month, d.day) == (1, 1) and d.hour < 14
+
+
 def awake(ts):
     d = kyiv(ts)
-    if (d.month, d.day) == (12, 31) and d.hour >= 17 or (d.month, d.day) == (1, 1) and d.hour < 14:
-        return False
-    return HOURS[0] <= d.hour < HOURS[1]
+    return HOURS[0] <= d.hour < HOURS[1] and not newyear_night(d)
 
 
 def enabled(chat_id, key):

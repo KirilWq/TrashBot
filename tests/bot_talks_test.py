@@ -80,6 +80,8 @@ import bot as B
 import db as D
 import i18n
 import pig_brain as M, chat_talk as T, promise_words as W, call_words as K, promises as P, pig_ai as A, butt_in as I, chronicle as H, update_posts as UP
+# Тест живе від справжнього «сьогодні»: 29–31 грудня його «завтра» припадало б на новорічну тишу. Її перевіряємо окремо
+newyear_night, T.newyear_night = T.newyear_night, lambda d: False
 B.bot.threaded = False
 errors.clear()
 fails = []
@@ -373,8 +375,10 @@ P.tick(int(at(2027, 2, 3, 3, 0).timestamp()))
 check(not since(n, 'sendMessage'), 'вночі мовчить')
 P.tick(noon + 5 * 86400)
 check(not rows(C), 'старі рядки прибрано')
+T.newyear_night = newyear_night
 check(not T.awake(at(2026, 12, 31, 20, 0).timestamp()) and not T.awake(at(2027, 1, 1, 12, 0).timestamp())
       and T.awake(at(2027, 1, 1, 15, 0).timestamp()), 'новорічної ночі не заважає')
+T.newyear_night = lambda d: False
 
 C = CH[2]
 D.set_chat_setting(C, 'autoposts', False)
