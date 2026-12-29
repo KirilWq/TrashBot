@@ -14,6 +14,7 @@ _mid = itertools.count(1000)
 CALLS = []
 SENT = []
 BADMD = []
+INLINE = []
 def chat(cid):
     return {"id": cid, "type": "private" if cid > 0 else "supergroup", "title": "T", "first_name": "A"}
 USER = {"id": 111, "is_bot": False, "first_name": "Tester", "username": "tester_1"}
@@ -44,6 +45,7 @@ def sender(method, url, params=None, files=None, **kw):
         if str(p.get('parse_mode', '')).lower() == 'html' and ('**' in txt or '<x>' in txt):
             BADMD.append('Markdown або сирий < в HTML: ' + txt[:120])
     cid = int(p.get('chat_id', -100) or -100)
+    if m == 'answerInlineQuery': INLINE.append(json.loads(p['results']))
     if m == 'getMe': return R(BOTU)
     if m in ('getChatMember',): return R({"user": USER, "status": "creator"})
     if m == 'getChatAdministrators': return R([{"user": USER, "status": "creator"}])
@@ -132,6 +134,28 @@ for qid, q in enumerate(B.QUIZ_QUESTIONS):
         new = errors[before:] + ['BAD_MARKDOWN: ' + x for x in BADMD[mb:]]
         if new:
             results.setdefault(f'quiz:{qid}', []).append({"err": new[:2]})
+# Меню @бота в чужому чаті: одна зламана розмітка, і Telegram відкидає всю відповідь
+def md_broken(t):
+    import re
+    t = re.sub(r'\\[_*`\[]', '', t)
+    t = re.sub(r'`[^`]*`', '', t)
+    return t.count('_') % 2 or t.count('*') % 2 or '[' in t
+
+
+for q in ('', 'grow', 'feed', 'my', 'top', 'globaltop', 'achievements', 'pidor', 'roast', 'fortune', 'rate', 'name', 'duel'):
+    before = len(errors); ib = len(INLINE)
+    try:
+        B.bot.process_new_updates([telebot.types.Update.de_json({"update_id": next(upd), "inline_query": {
+            "id": str(next(_mid)), "from": dict(USER), "query": q, "offset": ""}})])
+    except Exception as e:
+        errors.append(f'UNCAUGHT {e!r}')
+    new = errors[before:] + ([] if INLINE[ib:] else ['немає відповіді'])
+    for r in (r for res in INLINE[ib:] for r in res):
+        c = r.get('input_message_content') or {}
+        if str(c.get('parse_mode', '')).lower() == 'markdown' and md_broken(c['message_text']):
+            new.append('BAD_MARKDOWN: ' + c['message_text'][:120])
+    if new:
+        results.setdefault('inline:' + (q or 'menu'), []).append({"err": new[:2]})
 # Гільдія й турнір від створення до переможця, з назвами, у яких є спецсимволи
 def scenario(name, steps, want=()):
     before = len(errors); mb = len(BADMD); sb = len(SENT)
@@ -145,7 +169,14 @@ def scenario(name, steps, want=()):
 for uid in (8001, 8002, 8003):
     send('/grow', -100700, uid); send(f'/name Хряк_{uid} <x>', -100700, uid)
     B.add_coins(uid, -100700, 500)
-scenario('flow:guild', [('/createguild Гільдія_1<x> Опис_[a<x>', 8001), ('/guild', 8001)], ('ГІЛЬДІЯ СТВОРЕНА',))
+for data in ('menu_name', 'menu_grow', 'menu_my', 'menu_top'):
+    mb = len(BADMD); before = len(errors)
+    press(data)
+    new = errors[before:] + ['BAD_MARKDOWN: ' + x for x in BADMD[mb:]]
+    if new:
+        results.setdefault('button:' + data, []).append({"err": new[:2]})
+scenario('flow:guild', [('/createguild Гільдія_1<x> Опис_[a<x>', 8001), ('/guild', 8001), ('/guildtop', 8001), ('/guild_chest', 8001),
+                        ('/guild_warriors', 8001)], ('ГІЛЬДІЯ СТВОРЕНА',))
 scenario('flow:tournament', [('/tournament create Кубок_1 <x>', 8001)] +
          [('/tournament join', u) for u in (8001, 8002, 8003)] +
          [('/tournament', 8001), ('/tournament info', 8001), ('/tournament start', 111)],

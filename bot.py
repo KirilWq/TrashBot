@@ -2543,7 +2543,7 @@ def menu_callback(call):
         if hryak:
             text = f"""🐷 **Вже маєш хряка!**
 
-Ім'я: {hryak['name']}
+Ім'я: {no_translate(escape_md_legacy(hryak['name']))}
 Вага: {hryak['weight']} кг
 Нагодовано: {hryak['feed_count']} разів"""
         else:
@@ -2662,7 +2662,7 @@ def menu_callback(call):
         else:
             text = f"""✏️ **Змінити ім'я хряка**
 
-Поточне ім'я: {hryak['name']}
+Поточне ім'я: {no_translate(escape_md_legacy(hryak['name']))}
 
 Напиши /name НовеІм'я
 Приклад: /name СуперХряк"""
@@ -6271,10 +6271,10 @@ def warnings_cmd(message):
         bot.reply_to(message, f"✅ У {target.first_name} немає попереджень!")
         return
     
-    text = f"⚠️ **Попередження {target.first_name}:**\n\n"
+    text = f"⚠️ **Попередження {no_translate(escape_md_legacy(target.first_name))}:**\n\n"
     for i, warn in enumerate(warns, 1):
         warn_time = time.strftime('%Y-%m-%d %H:%M', time.localtime(warn['time']))
-        text += f"{i}. {warn['reason']} ({warn_time})\n"
+        text += f"{i}. {no_translate(escape_md_legacy(warn['reason']))} ({warn_time})\n"
     
     bot.reply_to(message, text, parse_mode="Markdown")
 
@@ -7011,7 +7011,7 @@ def guild_top_cmd(message):
         
         for i, guild in enumerate(guilds[:10], 1):
             medal = "🥇" if i == 1 else "🥈" if i == 2 else "🥉" if i == 3 else f"{i}."
-            text += f"{medal} **{guild['name']}** - {guild['level']} рівень, {guild['xp']} XP, {guild['member_count']} учасників\n"
+            text += f"{medal} **{no_translate(escape_md_legacy(guild['name']))}** - {guild['level']} рівень, {guild['xp']} XP, {guild['member_count']} учасників\n"
         
         bot.reply_to(message, text, parse_mode="Markdown")
     
@@ -7423,7 +7423,7 @@ def guild_chest_cmd(message):
             bot.reply_to(message, "📦 **СКРИНЬКА ГІЛЬДІЇ**\n\nСкринька пуста!\n\nВнеси предмети: /guild_donate")
             return
         
-        text = f"📦 **СКРИНЬКА ГІЛЬДІЇ** {user_guild['name']}\n\n"
+        text = f"📦 **СКРИНЬКА ГІЛЬДІЇ** {no_translate(escape_md_legacy(user_guild['name']))}\n\n"
         
         for item in items[:20]:
             text += f"• {item['item_name']} x{item['quantity']}\n"
@@ -7996,7 +7996,7 @@ def guild_war_declare_cmd(message):
         
         if war_id:
             text = f"⚔️ **ВІЙНА ОГОЛОШЕНА!**\n\n"
-            text += f"🔴 {user_guild['name']} проти 🔵 {enemy_guild['name']}\n\n"
+            text += f"🔴 {no_translate(escape_md_legacy(user_guild['name']))} проти 🔵 {no_translate(escape_md_legacy(enemy_guild['name']))}\n\n"
             text += f"ID війни: {war_id}\n"
             text += f"Тривалість: 7 днів\n\n"
             text += "Приєднуйся: /guild_war_join\n"
@@ -8449,7 +8449,7 @@ def guild_warriors_cmd(message):
             bot.reply_to(message, "🪖 **АРМІЯ ГІЛЬДІЇ**\n\nУ гільдії ще жодного воїна.\n\nНайми: /guild_buy_warrior")
             return
         
-        text = f"🪖 **АРМІЯ ГІЛЬДІЇ** {user_guild['name']}\n\n"
+        text = f"🪖 **АРМІЯ ГІЛЬДІЇ** {no_translate(escape_md_legacy(user_guild['name']))}\n\n"
         text += f"💪 Загальна сила: {total['total_power']}\n"
         text += f"👥 Всього воїнів: {total['total_quantity']}\n\n"
         
@@ -9573,7 +9573,7 @@ def casino_play_cmd(message):
                 text = ""
                 for casino in casinos:
                     owner_name = f"ID {casino['owner_user_id']}"
-                    text += f"\n🏦 **{casino['name']}** (ID: {casino['id']})"
+                    text += f"\n🏦 **{no_translate(escape_md_legacy(casino['name']))}** (ID: {casino['id']})"
                     text += f"\n  Власник: {owner_name}"
                     text += f"\n  Баланс: {casino['casino_coins']} монет"
                     text += f"\n  Мін/Макс: {casino['min_bet']}-{casino['max_bet']} монет"
@@ -9665,7 +9665,7 @@ def casino_play_cmd(message):
 
             text = f"""🎰 ГРА В КАЗИНО
 
-🏦 Казино: {casino['name']}
+🏦 Казино: {no_translate(escape_md_legacy(casino['name']))}
 Ставка: {bet_amount} монет
 {result['result']}
 💰 Виграш: +{result['amount']} монет!
@@ -9682,7 +9682,7 @@ def casino_play_cmd(message):
 
             text = f"""🎰 ГРА В КАЗИНО
 
-🏦 Казино: {casino['name']}
+🏦 Казино: {no_translate(escape_md_legacy(casino['name']))}
 Ставка: {bet_amount} монет
 {result['result']}
 💸 Програш: -{bet_amount} монет
@@ -9725,7 +9725,7 @@ def casino_stats_cmd(message):
         win_rate = (stats['wins_count'] / stats['total_games'] * 100) if stats['total_games'] > 0 else 0
         profit = stats['total_bets'] - stats['total_wins']
         
-        text = f"""📊 **СТАТИСТИКА КАЗИНО** {casino['name']}
+        text = f"""📊 **СТАТИСТИКА КАЗИНО** {no_translate(escape_md_legacy(casino['name']))}
 
 🎮 Всього ігор: {stats['total_games']}
 💰 Всього ставок: {stats['total_bets']} монет
@@ -13862,7 +13862,7 @@ def query_main_menu(inline_query):
     markup.add(btn_fortune, btn_rate)
 
     if hryak:
-        header = f"🐷 Твій хряк: {hryak['name']} ({hryak['weight']} кг)\n\n"
+        header = f"🐷 Твій хряк: {no_translate(escape_md_legacy(hryak['name']))} ({hryak['weight']} кг)\n\n"
     else:
         header = "❌ У тебе немає хряка! Отримай командою /grow\n\n"
 
@@ -13881,7 +13881,7 @@ def query_main_menu(inline_query):
                 description='Натисни, щоб відправити в чат',
                 thumbnail_url='https://cdn-icons-png.flaticon.com/512/1998/1998610.png',
                 input_message_content=types.InputTextMessageContent(
-                    f"""🐷 **{hryak['name']}**
+                    f"""🐷 **{no_translate(escape_md_legacy(hryak['name']))}**
 
 ⚖️ Вага: {hryak['weight']} кг
 🏆 Максимальна: {hryak['max_weight']} кг
@@ -13927,7 +13927,7 @@ def query_grow_inline(inline_query):
     if hryak:
         text = f"""🐷 **Вже маєш хряка!**
 
-Ім'я: {hryak['name']}
+Ім'я: {no_translate(escape_md_legacy(hryak['name']))}
 Вага: {hryak['weight']} кг
 Нагодовано: {hryak['feed_count']} разів
 
@@ -13974,7 +13974,7 @@ def query_feed_inline(inline_query):
 
 Кинь /feed у чат, хряк уже чекає.
 
-🐷 {hryak['name']}
+🐷 {no_translate(escape_md_legacy(hryak['name']))}
 ⚖️ Поточна вага: {hryak['weight']} кг"""
         else:
             hours = int(time_left / 3600)
@@ -13983,7 +13983,7 @@ def query_feed_inline(inline_query):
 
 Залишилось: {hours} год {minutes} хв
 
-🐷 {hryak['name']}
+🐷 {no_translate(escape_md_legacy(hryak['name']))}
 ⚖️ Поточна вага: {hryak['weight']} кг"""
     
     bot.answer_inline_query(inline_query.id, [
@@ -14022,7 +14022,7 @@ def query_my_inline(inline_query):
             minutes = int((time_left % 3600) / 60)
             feed_status = f"⏳ Ще {hours} год {minutes} хв"
         
-        text = f"""🐷 **{hryak['name']}**
+        text = f"""🐷 **{no_translate(escape_md_legacy(hryak['name']))}**
 
 ⚖️ Вага: {hryak['weight']} кг
 🏆 Максимальна: {hryak['max_weight']} кг
@@ -14060,7 +14060,7 @@ def query_top_inline(inline_query):
         emojis = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
         for i, hryak in enumerate(chat_hryaky[:top_count]):
             emoji = emojis[i] if i < 5 else f"{i+1}."
-            text += f"{emoji} {hryak['name']} - {hryak['weight']} кг\n"
+            text += f"{emoji} {no_translate(escape_md_legacy(hryak['name']))} - {hryak['weight']} кг\n"
 
     markup = types.InlineKeyboardMarkup()
     btn = types.InlineKeyboardButton("🔄 Оновити", switch_inline_query="top")
@@ -14106,7 +14106,7 @@ def query_globaltop_inline(inline_query):
         emojis = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
         for i, hryak in enumerate(all_hryaky[:top_count]):
             emoji = emojis[i] if i < 5 else f"{i+1}."
-            text += f"{emoji} {hryak['name']} - {hryak['weight']} кг\n"
+            text += f"{emoji} {no_translate(escape_md_legacy(hryak['name']))} - {hryak['weight']} кг\n"
 
     markup = types.InlineKeyboardMarkup()
     btn = types.InlineKeyboardButton("🔄 Оновити", switch_inline_query="globaltop")
@@ -14256,7 +14256,7 @@ def query_duel(inline_query):
             description='Натисни, щоб викликати на дуель!',
             input_message_content=types.InputTextMessageContent(
                 f'🥊 **ВИКЛИК НА ДУЕЛЬ!**\n\n'
-                f'🐗 {hryak["name"]} ({hryak["weight"]} кг) хоче битися!\nХто наважиться?\n\n⚔️ На кону 10-30% ваги легшого. Битися: /duel у групі.',
+                f'🐗 {no_translate(escape_md_legacy(hryak["name"]))} ({hryak["weight"]} кг) хоче битися!\nХто наважиться?\n\n⚔️ На кону 10-30% ваги легшого. Битися: /duel у групі.',
                 parse_mode="Markdown"
             ),
             reply_markup=markup
