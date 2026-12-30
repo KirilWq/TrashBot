@@ -1799,6 +1799,19 @@ def send_pig_card(message, hryak, feed_status):
         return False
 
 
+# Букви й знаки, які Unicode вважає видимими, а на екрані там порожньо
+_BLANK_CHARS = set('\u115f\u1160\u2800\u3164\uffa0')
+
+
+def clean_hryak_name(raw):
+    """Ім'я одним рядком і без невидимих знаків, до 64 символів. Порожній рядок, якщо показувати нічого."""
+    import unicodedata
+    text = ''.join(ch for ch in ' '.join(raw.split())   # U+200D склеює емодзі на кшталт 👨\u200d🌾
+                   if ch == '\u200d' or ch not in _BLANK_CHARS and unicodedata.category(ch) not in ('Cc', 'Cf'))
+    text = ' '.join(text.split())[:64].strip()
+    return text if text.strip('\u200d\ufe0e\ufe0f ') else ''
+
+
 @bot.message_handler(commands=['name'])
 def name_hryak(message):
     """Змінити ім'я хряка"""
@@ -1820,11 +1833,14 @@ def name_hryak(message):
             bot.reply_to(message, f"❌ Потрібно ім'я!\nПриклад: /name {hryak['name']}")
             return
         
-        new_name = parts[1][:64]  # Макс 64 символи
+        new_name = clean_hryak_name(parts[1])
+        if not new_name:
+            bot.reply_to(message, "❌ Такого імені ніхто не побачить. Напиши літерами: /name СуперХряк")
+            return
         hryak['name'] = new_name
         save_hryak(hryak)
         
-        bot.reply_to(message, f"✅ Хряка перейменовано на **{escape_md_legacy(new_name)}**", parse_mode="Markdown")
+        bot.reply_to(message, f"✅ Хряка перейменовано на **{no_translate(escape_md_legacy(new_name))}**", parse_mode="Markdown")
         logger.info(f"✅ /name успішно: {new_name}")
     except Exception as e:
         logger.error(f"❌ Помилка /name: {e}", exc_info=True)
@@ -6429,6 +6445,9 @@ def genes_cmd(message):
 # ТУРНІРИ
 # ============================================
 
+TOURNAMENT_STATUS = {'waiting': 'набираємо гравців', 'in_progress': 'хряки вже б\'ються', 'finished': 'завершено'}
+
+
 @bot.message_handler(commands=['tournament'])
 def tournament_cmd(message):
     """Турніри - створити або приєднатися"""
@@ -6465,7 +6484,7 @@ def tournament_cmd(message):
 Вхідний внесок: {active_tournament['entry_fee']} монет
 Призовий фонд: {active_tournament['prize_pool']} монет
 Учасників: {len(participants)}
-Статус: {active_tournament['status']}
+Статус: {TOURNAMENT_STATUS.get(active_tournament['status'], active_tournament['status'])}
 
 **Учасники:**
 """
@@ -6622,7 +6641,7 @@ ID турніру: {tournament_id}
 Назва: {no_translate(escape_md_legacy(active_tournament['name']))}
 Вхідний внесок: {active_tournament['entry_fee']} монет
 Призовий фонд: {active_tournament['prize_pool']} монет
-Статус: {active_tournament['status']}
+Статус: {TOURNAMENT_STATUS.get(active_tournament['status'], active_tournament['status'])}
 Учасників: {len(participants)}
 
 **Учасники:**

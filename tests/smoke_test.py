@@ -175,12 +175,15 @@ for data in ('menu_name', 'menu_grow', 'menu_my', 'menu_top'):
     new = errors[before:] + ['BAD_MARKDOWN: ' + x for x in BADMD[mb:]]
     if new:
         results.setdefault('button:' + data, []).append({"err": new[:2]})
+scenario('flow:name', [('/name \n Перший\nрядок\u202e  і   другий ', 8002)], ('перейменовано на **Перший рядок і другий**',))
+scenario('flow:name', [('/name \u3164\u200b\u2800', 8002)], ('ніхто не побачить',))
+scenario('flow:name', [('/name 👨\u200d🌾 Хряк_8002 <x>', 8002)], ('на **👨\u200d🌾 Хряк\\_8002 <x>**',))
 scenario('flow:guild', [('/createguild Гільдія_1<x> Опис_[a<x>', 8001), ('/guild', 8001), ('/guildtop', 8001), ('/guild_chest', 8001),
                         ('/guild_warriors', 8001)], ('ГІЛЬДІЯ СТВОРЕНА',))
 scenario('flow:tournament', [('/tournament create Кубок_1 <x>', 8001)] +
          [('/tournament join', u) for u in (8001, 8002, 8003)] +
          [('/tournament', 8001), ('/tournament info', 8001), ('/tournament start', 111)],
-         ('Учасників: 3', 'Всього учасників: 3', 'Призовий фонд: 30 монет'))
+         ('Статус: набираємо гравців', 'Учасників: 3', 'Всього учасників: 3', 'Призовий фонд: 30 монет'))
 # Веб-застосунок: головні запити від гравця з хряком (підписані initData, як від Telegram)
 def init_data(uid=111):
     import hmac, hashlib, urllib.parse
